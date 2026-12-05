@@ -1,0 +1,357 @@
+"""
+Safe PC cleaner for KYRO.
+
+Design rules (intentionally conservative):
+  * It only ever looks at a fixed set of well-known temp / cache locations.
+    There is no "enter a path" box - it can't be pointed at arbitrary folders.
+  * Every delete is checked to be INSIDE one of those known roots first.
+  * It never touches your documents, the registry, Program Files, or any
+    system file. Files in use are skipped, not forced.
+  * Scanning is read-only. The UI shows sizes and asks before deleting.
+"""
+import glob
+import heapq
+import os
+import stat
+import sys
+import tempfile
+import time
+
+IS_WIN = sys.platform.startswith("win")
+_REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+def human(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return "%.0f %s" % (n, unit) if unit == "B" else "%.1f %s" % (n, unit)
+        n /= 1024.0
+
+
+def _expand(p):
+    return os.path.expandvars(p)
+
+
+def _glob_dirs(patterns):
+    out = []
+    for p in patterns:
+        for hit in glob.glob(_expand(p)):
+            if os.path.isdir(hit):
+                out.append(hit)
+    return out
+
+
+def _within(path, roots):
+    for r in roots:
+        try:
+            if os.path.commonpath([path, r]) == r:
+                return True
+        except ValueError:  # different drive
+            continue
+    return False
+
+
+def _plain_dir(path):
+    """False for junctions/symlinks, so os.walk can never loop."""
+    if not IS_WIN:
+        return True
+    try:
+        attrs = os.stat(path, follow_symlinks=False).st_file_attributes
+    except (OSError, AttributeError):
+        return False
+    return not (attrs & _REPARSE)
+
+
+def iter_files(roots):
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for dirpath, dirs, files in os.walk(root, onerror=lambda e: None):
+            if IS_WIN:
+                dirs[:] = [d for d in dirs
+                           if _plain_dir(os.path.join(dirpath, d))]
+            for fn in files:
+                yield os.path.join(dirpath, fn)
+
+
+# --------------------------------------------------------------------------
+# Recycle bin (Windows)
+# --------------------------------------------------------------------------
+def recycle_size():
+    if not IS_WIN:
+        return 0, 0
+    try:
+        import ctypes
+
+        class RBINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong),
+                        ("i64Size", ctypes.c_longlong),
+                        ("i64NumItems", ctypes.c_longlong)]
+        info = RBINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(info)) == 0:
+            return int(info.i64NumItems), int(info.i64Size)
+    except Exception:
+        pass
+    return 0, 0
+
+
+def empty_recycle():
+    if not IS_WIN:
+        return 0, 0, 0
+    items, size = recycle_size()
+    try:
+        import ctypes
+        # SHERB_NOCONFIRMATION | NOPROGRESSUI | NOSOUND
+        ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x1 | 0x2 | 0x4)
+        return items, size, 0
+    except Exception:
+        return 0, 0, 1
+
+
+# --------------------------------------------------------------------------
+# Categories
+# --------------------------------------------------------------------------
+class Category:
+    def __init__(self, key, label, desc, roots, kind="files", default=True, admin=False):
+        self.key = key
+        self.label = label
+        self.desc = desc
+        self.roots = roots
+        self.kind = kind          # "files" or "recyclebin"
+        self.default = default
+        self.admin = admin        # typically needs admin / things may be locked
+
+    def scan(self):
+        """Return (count, bytes). Read-only."""
+        if self.kind == "recyclebin":
+            return recycle_size()
+        count = total = 0
+        for f in iter_files(self.roots):
+            try:
+                total += os.path.getsize(f)
+                count += 1
+            except OSError:
+                pass
+        return count, total
+
+    def clean(self):
+        """Delete within the known roots only. Return (removed, freed, errors)."""
+        if self.kind == "recyclebin":
+            items, size, err = empty_recycle()
+            return items, size, err
+        removed = freed = errors = 0
+        safe_roots = [os.path.realpath(r) for r in self.roots if r and os.path.isdir(r)]
+        for f in iter_files(self.roots):
+            rp = os.path.realpath(f)
+            if not _within(rp, safe_roots):   # paranoia: never step outside
+                errors += 1
+                continue
+            try:
+                sz = os.path.getsize(rp)
+            except OSError:
+                sz = 0
+            try:
+                os.remove(rp)
+                removed += 1
+                freed += sz
+            except PermissionError:
+                try:
+                    os.chmod(rp, 0o666)
+                    os.remove(rp)
+                    removed += 1
+                    freed += sz
+                except OSError:
+                    errors += 1          # in use / protected -> skip
+            except OSError:
+                errors += 1
+        return removed, freed, errors
+
+
+def default_categories():
+    cats = []
+    tmp = tempfile.gettempdir()
+    temp_roots = [tmp, _expand(r"%TEMP%"), _expand(r"%TMP%")]
+    if IS_WIN:
+        temp_roots.append(_expand(r"%SystemRoot%\Temp"))
+    temp_roots = list(dict.fromkeys(d for d in temp_roots if d and os.path.isdir(d)))
+    cats.append(Category("temp", "Temporary files",
+                         "Windows and app temp files that are safe to clear.",
+                         temp_roots))
+
+    if not IS_WIN:
+        return cats
+
+    cats.append(Category("browser", "Browser cache",
+                         "Cached web files for Chrome, Edge, Brave, Firefox, Opera and "
+                         "Vivaldi - NOT history, logins or passwords. Close browsers first.",
+                         _glob_dirs([
+                             r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Cache",
+                             r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Code Cache",
+                             r"%LOCALAPPDATA%\Google\Chrome\User Data\*\GPUCache",
+                             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Cache",
+                             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Code Cache",
+                             r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\GPUCache",
+                             r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Cache",
+                             r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\Code Cache",
+                             r"%LOCALAPPDATA%\Mozilla\Firefox\Profiles\*\cache2",
+                             r"%LOCALAPPDATA%\Opera Software\Opera Stable\Cache",
+                             r"%APPDATA%\Opera Software\Opera Stable\Cache",
+                             r"%LOCALAPPDATA%\Vivaldi\User Data\*\Cache",
+                             r"%LOCALAPPDATA%\Vivaldi\User Data\*\Code Cache",
+                         ])))
+
+    cats.append(Category("inetcache", "Windows web cache",
+                         "The system/Internet Explorer web cache (INetCache).",
+                         _glob_dirs([r"%LOCALAPPDATA%\Microsoft\Windows\INetCache"])))
+
+    cats.append(Category("thumbs", "Thumbnail & icon cache",
+                         "Explorer's thumbnail and icon databases; Windows rebuilds them.",
+                         _glob_dirs([r"%LOCALAPPDATA%\Microsoft\Windows\Explorer"])))
+
+    cats.append(Category("shaders", "GPU shader cache",
+                         "DirectX / NVIDIA / AMD / Intel shader caches; games rebuild them.",
+                         _glob_dirs([
+                             r"%LOCALAPPDATA%\D3DSCache",
+                             r"%LOCALAPPDATA%\NVIDIA\DXCache",
+                             r"%LOCALAPPDATA%\NVIDIA\GLCache",
+                             r"%LOCALAPPDATA%\AMD\DxCache",
+                             r"%LOCALAPPDATA%\AMD\DxcCache",
+                             r"%LOCALAPPDATA%\Intel\ShaderCache",
+                         ])))
+
+    cats.append(Category("apps", "App caches",
+                         "Cache folders for Discord, Slack, Teams and the Epic launcher.",
+                         _glob_dirs([
+                             r"%APPDATA%\discord\Cache",
+                             r"%APPDATA%\discord\Code Cache",
+                             r"%APPDATA%\discord\GPUCache",
+                             r"%APPDATA%\Slack\Cache",
+                             r"%APPDATA%\Slack\Code Cache",
+                             r"%APPDATA%\Slack\GPUCache",
+                             r"%APPDATA%\Microsoft\Teams\Cache",
+                             r"%APPDATA%\Microsoft\Teams\Code Cache",
+                             r"%APPDATA%\Microsoft\Teams\GPUCache",
+                             r"%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache",
+                             r"%LOCALAPPDATA%\EpicGamesLauncher\Saved\webcache_4147",
+                         ])))
+
+    cats.append(Category("dumps", "Crash & error dumps",
+                         "Leftover crash dumps and Windows Error Reporting files.",
+                         _glob_dirs([
+                             r"%LOCALAPPDATA%\CrashDumps",
+                             r"%LOCALAPPDATA%\Microsoft\Windows\WER",
+                             r"%ProgramData%\Microsoft\Windows\WER",
+                             r"%SystemRoot%\Minidump",
+                         ])))
+
+    cats.append(Category("update", "Windows Update cache",
+                         "Downloaded update files. Windows re-downloads them if needed. "
+                         "Usually needs admin and the Update service may lock files.",
+                         _glob_dirs([r"%SystemRoot%\SoftwareDistribution\Download"]),
+                         default=False, admin=True))
+
+    cats.append(Category("prefetch", "Prefetch data",
+                         "App launch-prediction data; Windows rebuilds it. Needs admin.",
+                         _glob_dirs([r"%SystemRoot%\Prefetch"]),
+                         default=False, admin=True))
+
+    cats.append(Category("recycle", "Recycle Bin",
+                         "Permanently empties the Recycle Bin.", [],
+                         kind="recyclebin", default=False))
+    return cats
+
+
+# --------------------------------------------------------------------------
+# Disk analysis (read-only, time-boxed)
+# --------------------------------------------------------------------------
+# Hardlinked system stores would report inflated totals; skip them.
+SKIP_DIRS = {"$recycle.bin", "system volume information", "$winreagent",
+             "winsxs", "servicing"}
+MIN_BIG_FILE = 1024 * 1024
+
+
+def big_files(root, seconds=25.0, limit=8, folders=6):
+    """Largest files and folders under root, bounded by wall clock.
+
+    Returns (top_files, top_folders, files_seen, truncated). Files are
+    (size, path); folders are (bytes, path) aggregated three levels deep
+    (for example C:\\Users\\you\\Downloads).
+    """
+    top = []
+    totals = {}
+    scanned = 0
+    truncated = False
+    deadline = time.monotonic() + max(1.0, float(seconds))
+    root = os.path.abspath(root)
+    for dirpath, dirs, files in os.walk(root, onerror=lambda e: None):
+        if time.monotonic() > deadline:
+            truncated = True
+            break
+        if IS_WIN:
+            dirs[:] = [d for d in dirs
+                       if d.lower() not in SKIP_DIRS
+                       and _plain_dir(os.path.join(dirpath, d))]
+        else:
+            dirs[:] = [d for d in dirs if d.lower() not in SKIP_DIRS]
+        rel = os.path.relpath(dirpath, root)
+        parts = [] if rel == "." else rel.split(os.sep)
+        key = os.path.join(root, *parts[:3]) if len(parts) >= 3 else dirpath
+        for fn in files:
+            fp = os.path.join(dirpath, fn)
+            try:
+                size = os.path.getsize(fp)
+            except OSError:
+                continue
+            scanned += 1
+            totals[key] = totals.get(key, 0) + size
+            if size < MIN_BIG_FILE:
+                continue
+            if len(top) < limit:
+                heapq.heappush(top, (size, fp))
+            elif size > top[0][0]:
+                heapq.heapreplace(top, (size, fp))
+    files_top = sorted(top, reverse=True)
+    dirs_top = sorted(((b, p) for p, b in totals.items()), reverse=True)[:folders]
+    return files_top, dirs_top, scanned, truncated
+
+
+# --------------------------------------------------------------------------
+# Drive optimization (Windows defrag /O)
+# --------------------------------------------------------------------------
+def fixed_drive(path):
+    """True only for a local fixed disk - never USB, network or UNC."""
+    if not IS_WIN:
+        return False
+    try:
+        drive = os.path.splitdrive(os.path.abspath(path))[0]
+    except Exception:
+        return False
+    if len(drive) != 2 or drive[1] != ":":
+        return False
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+        k32.GetDriveTypeW.restype = ctypes.c_uint
+        return k32.GetDriveTypeW(drive + "\\") == 3
+    except Exception:
+        return False
+
+
+def optimize_command(path):
+    """defrag.exe argv for a fixed drive, or None when it is not one."""
+    if not IS_WIN or not fixed_drive(path):
+        return None
+    drive = os.path.splitdrive(os.path.abspath(path))[0].upper()
+    exe = "defrag.exe"
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    for cand in (os.path.join(root, "System32", "defrag.exe"),
+                 os.path.join(root, "Sysnative", "defrag.exe")):
+        if os.path.exists(cand):
+            exe = cand
+            break
+    return [exe, drive, "/O", "/H", "/U", "/V"]

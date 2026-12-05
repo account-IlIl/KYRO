@@ -1,0 +1,224 @@
+"""KYRO - memory trimmer.
+
+Independent implementation against documented Windows APIs. No code from
+WinMemoryCleaner (GPL-3) is copied or linked; the techniques are the public
+Windows calls themselves:
+
+  * EmptyWorkingSet          - trims each process working set
+  * NtSetSystemInformation   - purges the standby list (SystemMemoryListInformation)
+  * SetSystemFileCacheSize   - flushes the system file cache
+
+The standby purge and file-cache flush need administrator rights and the
+matching privileges; without them those steps fail closed and the result says
+so. No network, no drivers, no hooks. Requires: ctypes only.
+"""
+import ctypes
+import os
+import sys
+from ctypes import wintypes
+
+IS_WIN = sys.platform.startswith("win")
+
+# NtSetSystemInformation information class / command
+SYSTEM_MEMORY_LIST_INFORMATION = 80
+MEMORY_PURGE_STANDBY_LIST = 4
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_SET_QUOTA = 0x0100
+TOKEN_ADJUST_PRIVILEGES = 0x0020
+TOKEN_QUERY = 0x0008
+SE_PRIVILEGE_ENABLED = 0x0002
+
+
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_ulonglong),
+        ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong),
+        ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong),
+        ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+class LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Luid", LUID), ("Attributes", wintypes.DWORD)]
+
+
+class TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", wintypes.DWORD),
+                ("Privileges", LUID_AND_ATTRIBUTES * 1)]
+
+
+def _kernel32():
+    return ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+def _psapi():
+    return ctypes.WinDLL("psapi", use_last_error=True)
+
+
+def _advapi32():
+    return ctypes.WinDLL("advapi32", use_last_error=True)
+
+
+def _ntdll():
+    return ctypes.WinDLL("ntdll", use_last_error=True)
+
+
+def memory_stats():
+    """(total_bytes, available_bytes) or (0, 0) when the call fails."""
+    if not IS_WIN:
+        return 0, 0
+    try:
+        st = MEMORYSTATUSEX()
+        st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if not _kernel32().GlobalMemoryStatusEx(ctypes.byref(st)):
+            return 0, 0
+        return int(st.ullTotalPhys), int(st.ullAvailPhys)
+    except Exception:
+        return 0, 0
+
+
+def _enable_privilege(name):
+    """Best-effort: enable one token privilege. True when the call succeeded."""
+    try:
+        adv = _advapi32()
+        k32 = _kernel32()
+        token = wintypes.HANDLE()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(),
+                                    TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                                    ctypes.byref(token)):
+            return False
+        try:
+            luid = LUID()
+            if not adv.LookupPrivilegeValueW(None, name, ctypes.byref(luid)):
+                return False
+            tp = TOKEN_PRIVILEGES()
+            tp.PrivilegeCount = 1
+            tp.Privileges[0].Luid = luid
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED
+            if not adv.AdjustTokenPrivileges(token, False, ctypes.byref(tp), 0,
+                                             None, None):
+                return False
+            return ctypes.get_last_error() == 0
+        finally:
+            k32.CloseHandle(token)
+    except Exception:
+        return False
+
+
+def _pids():
+    """All process IDs, capped by the enumeration buffer size."""
+    try:
+        k32 = _kernel32()
+        arr = (wintypes.DWORD * 4096)()
+        used = wintypes.DWORD()
+        if not _psapi().EnumProcesses(ctypes.byref(arr),
+                                      ctypes.sizeof(arr),
+                                      ctypes.byref(used)):
+            return []
+        count = used.value // ctypes.sizeof(wintypes.DWORD)
+        return [int(arr[i]) for i in range(count) if arr[i]]
+    except Exception:
+        return []
+
+
+def trim_working_sets():
+    """EmptyWorkingSet every process we can open. Returns (trimmed, skipped)."""
+    if not IS_WIN:
+        return 0, 0
+    k32 = _kernel32()
+    ps = _psapi()
+    trimmed = skipped = 0
+    for pid in _pids():
+        handle = k32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, False, pid)
+        if not handle:
+            skipped += 1
+            continue
+        try:
+            if ps.EmptyWorkingSet(handle):
+                trimmed += 1
+            else:
+                skipped += 1
+        finally:
+            k32.CloseHandle(handle)
+    return trimmed, skipped
+
+
+def purge_standby_list():
+    """Purge the standby list. Needs admin + SeProfileSingleProcessPrivilege."""
+    if not IS_WIN:
+        return False
+    if not _enable_privilege("SeProfileSingleProcessPrivilege"):
+        return False
+    try:
+        cmd = ctypes.c_int(MEMORY_PURGE_STANDBY_LIST)
+        status = _ntdll().NtSetSystemInformation(
+            SYSTEM_MEMORY_LIST_INFORMATION, ctypes.byref(cmd),
+            ctypes.sizeof(cmd))
+        return int(status) == 0
+    except Exception:
+        return False
+
+
+def flush_file_cache():
+    """Flush the system file cache. Needs admin + SeIncreaseQuotaPrivilege."""
+    if not IS_WIN:
+        return False
+    if not _enable_privilege("SeIncreaseQuotaPrivilege"):
+        return False
+    try:
+        k32 = _kernel32()
+        k32.SetSystemFileCacheSize.argtypes = [
+            ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD]
+        k32.SetSystemFileCacheSize.restype = wintypes.BOOL
+        # (SIZE_T)-1 for both bounds flushes the cache to the default limit.
+        return bool(k32.SetSystemFileCacheSize(
+            ctypes.c_size_t(-1), ctypes.c_size_t(-1), 0))
+    except Exception:
+        return False
+
+
+def clean():
+    """Run the full pass. Returns a result dict; never raises."""
+    before_total, before_avail = memory_stats()
+    result = {
+        "before_total": before_total,
+        "before_avail": before_avail,
+        "trimmed": 0,
+        "skipped": 0,
+        "standby": False,
+        "file_cache": False,
+        "after_total": before_total,
+        "after_avail": before_avail,
+        "freed": 0,
+    }
+    try:
+        result["trimmed"], result["skipped"] = trim_working_sets()
+        result["standby"] = purge_standby_list()
+        result["file_cache"] = flush_file_cache()
+    except Exception:
+        pass
+    after_total, after_avail = memory_stats()
+    result["after_total"] = after_total
+    result["after_avail"] = after_avail
+    result["freed"] = max(0, after_avail - before_avail)
+    return result
+
+
+def human(n):
+    n = float(max(0, n))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return ("%.1f %s" if unit != "B" else "%d B") % (n, unit)
+        n /= 1024.0
+    return "%.1f TB" % n

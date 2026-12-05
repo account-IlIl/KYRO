@@ -1,0 +1,392 @@
+"""Settings, startup registration and drive helpers for KYRO."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+IS_WIN = sys.platform.startswith("win")
+_BASE = os.environ.get("APPDATA") or os.path.expanduser("~")
+APP_DIR = os.path.join(_BASE, "kyro")
+PATH = os.path.join(APP_DIR, "cleaner.json")
+LEGACY_APP_DIR = os.path.join(_BASE, "laced")
+LEGACY_PATH = os.path.join(LEGACY_APP_DIR, "cleaner.json")
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "KYRO"
+LEGACY_RUN_NAME = "laced-cleaner"
+
+DEFAULTS = {
+    "start_with_windows": False,
+    "close_to_tray": True,
+    "first_run": True,
+    "history": [],
+    "disk": "",
+}
+
+
+def config_exists():
+    """True when either the current or the legacy settings file is present."""
+    return os.path.exists(PATH) or os.path.exists(LEGACY_PATH)
+
+
+def _clean(cfg):
+    out = dict(DEFAULTS)
+    if isinstance(cfg, dict):
+        out.update({k: v for k, v in cfg.items() if k in DEFAULTS or k == "history"})
+    out["start_with_windows"] = bool(out.get("start_with_windows"))
+    out["close_to_tray"] = bool(out.get("close_to_tray"))
+    out["first_run"] = bool(out.get("first_run"))
+    hist = out.get("history")
+    out["history"] = [str(x) for x in hist][-200:] if isinstance(hist, list) else []
+    out["disk"] = str(out.get("disk") or "")
+    return out
+
+
+def load():
+    cfg = None
+    source = None
+    for path in (PATH, LEGACY_PATH):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                cfg = _clean(json.load(fh))
+                source = path
+                break
+        except Exception:
+            continue
+    if cfg is None:
+        return dict(DEFAULTS)
+    if source == LEGACY_PATH and not os.path.exists(PATH):
+        save(cfg)  # carry the old laced/ settings into the new folder once
+    return cfg
+
+
+def save(cfg):
+    try:
+        os.makedirs(APP_DIR, exist_ok=True)
+        tmp = PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(_clean(cfg), fh, indent=2)
+        os.replace(tmp, PATH)
+        return True
+    except Exception:
+        return False
+
+
+def add_history(cfg, line, stamp):
+    hist = list(cfg.get("history") or [])
+    hist.append("%s  %s" % (stamp, line))
+    cfg["history"] = hist[-200:]
+    save(cfg)
+
+
+# --------------------------------------------------------------------------
+# Start with Windows
+# Primary: Task Scheduler ONLOGON task with highest privileges - the elevated
+# exe starts at sign-in without a UAC prompt. Fallback: HKCU Run entry, which
+# Windows will not silently elevate (UAC at sign-in).
+# --------------------------------------------------------------------------
+TASK_NAME = "KYRO"
+NO_WINDOW = 0x08000000
+
+
+def _exec_parts():
+    """Command, optional arguments and working dir for the logon action."""
+    if getattr(sys, "frozen", False):
+        exe = os.path.abspath(sys.executable)
+        return exe, "", os.path.dirname(exe)
+    py = sys.executable
+    pyw = os.path.join(os.path.dirname(py), "pythonw.exe")
+    if os.path.exists(pyw):
+        py = pyw
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kyro.py")
+    return py, '"%s"' % script, os.path.dirname(script)
+
+
+def launch_command():
+    exe, args, _workdir = _exec_parts()
+    return ('"%s" %s' % (exe, args)).strip()
+
+
+def _current_sid():
+    """Token user SID (S-1-5-...), empty when it cannot be read."""
+    if not IS_WIN:
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        adv = ctypes.windll.advapi32
+        k32 = ctypes.windll.kernel32
+        TOKEN_QUERY = 0x0008
+        TOKEN_USER = 1
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                         ctypes.POINTER(wintypes.HANDLE)]
+        adv.OpenProcessToken.restype = wintypes.BOOL
+        adv.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                            ctypes.c_void_p, wintypes.DWORD,
+                                            ctypes.POINTER(wintypes.DWORD)]
+        adv.GetTokenInformation.restype = wintypes.BOOL
+        adv.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p,
+                                               ctypes.POINTER(ctypes.c_wchar_p)]
+        adv.ConvertSidToStringSidW.restype = wintypes.BOOL
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        token = wintypes.HANDLE()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(), TOKEN_QUERY,
+                                    ctypes.byref(token)):
+            return ""
+        try:
+            size = wintypes.DWORD(0)
+            adv.GetTokenInformation(token, TOKEN_USER, None, 0,
+                                    ctypes.byref(size))
+            if size.value <= 0:
+                return ""
+            buf = ctypes.create_string_buffer(size.value)
+            if not adv.GetTokenInformation(token, TOKEN_USER, buf, size,
+                                           ctypes.byref(size)):
+                return ""
+            sid_ptr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+            out = ctypes.c_wchar_p()
+            if not adv.ConvertSidToStringSidW(sid_ptr, ctypes.byref(out)):
+                return ""
+            try:
+                return out.value or ""
+            finally:
+                k32.LocalFree(ctypes.cast(out, ctypes.c_void_p))
+        finally:
+            k32.CloseHandle(token)
+    except Exception:
+        return ""
+
+
+def _xml_escape(text):
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
+def task_xml(sid):
+    """Task Scheduler XML: highest privileges, battery-safe, no time limit."""
+    exe, args, workdir = _exec_parts()
+    arg_line = ""
+    if args:
+        arg_line = "      <Arguments>%s</Arguments>\n" % _xml_escape(args)
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" '
+        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '  <RegistrationInfo>\n'
+        '    <Description>KYRO Cleaner - starts at sign-in with admin '
+        'rights, no UAC prompt.</Description>\n'
+        '  </RegistrationInfo>\n'
+        '  <Triggers>\n'
+        '    <LogonTrigger>\n'
+        '      <Enabled>true</Enabled>\n'
+        '      <UserId>%s</UserId>\n'
+        '      <Delay>PT20S</Delay>\n'
+        '    </LogonTrigger>\n'
+        '  </Triggers>\n'
+        '  <Principals>\n'
+        '    <Principal id="Author">\n'
+        '      <UserId>%s</UserId>\n'
+        '      <LogonType>InteractiveToken</LogonType>\n'
+        '      <RunLevel>HighestAvailable</RunLevel>\n'
+        '    </Principal>\n'
+        '  </Principals>\n'
+        '  <Settings>\n'
+        '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n'
+        '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n'
+        '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n'
+        '    <AllowHardTerminate>true</AllowHardTerminate>\n'
+        '    <StartWhenAvailable>true</StartWhenAvailable>\n'
+        '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n'
+        '    <IdleSettings>\n'
+        '      <StopOnIdleEnd>false</StopOnIdleEnd>\n'
+        '      <RestartOnIdle>false</RestartOnIdle>\n'
+        '    </IdleSettings>\n'
+        '    <AllowStartOnDemand>true</AllowStartOnDemand>\n'
+        '    <Enabled>true</Enabled>\n'
+        '    <Hidden>false</Hidden>\n'
+        '    <RunOnlyIfIdle>false</RunOnlyIfIdle>\n'
+        '    <WakeToRun>false</WakeToRun>\n'
+        '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n'
+        '    <Priority>7</Priority>\n'
+        '  </Settings>\n'
+        '  <Actions Context="Author">\n'
+        '    <Exec>\n'
+        '      <Command>%s</Command>\n'
+        '%s'
+        '      <WorkingDirectory>%s</WorkingDirectory>\n'
+        '    </Exec>\n'
+        '  </Actions>\n'
+        '</Task>\n'
+    ) % (sid, sid, _xml_escape(exe), arg_line, _xml_escape(workdir))
+
+
+def _schtasks(args, timeout=15):
+    try:
+        proc = subprocess.run(
+            ["schtasks"] + args, capture_output=True, text=True,
+            timeout=timeout, creationflags=NO_WINDOW if IS_WIN else 0)
+        return proc.returncode == 0, (proc.stdout or proc.stderr or "").strip()
+    except Exception as exc:
+        return False, str(exc)
+
+
+def task_state():
+    if not IS_WIN:
+        return False
+    return _schtasks(["/Query", "/TN", TASK_NAME])[0]
+
+
+def _run_state():
+    if not IS_WIN:
+        return ""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            for name in (RUN_NAME, LEGACY_RUN_NAME):
+                try:
+                    winreg.QueryValueEx(key, name)
+                    return name
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        pass
+    return ""
+
+
+def startup_kind():
+    if not IS_WIN:
+        return ""
+    if task_state():
+        return "task"
+    return "run" if _run_state() else ""
+
+
+def startup_state():
+    return bool(startup_kind())
+
+
+def _is_admin():
+    try:
+        import ctypes
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _add_run():
+    try:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, launch_command())
+            for name in (LEGACY_RUN_NAME,):
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _remove_run():
+    try:
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            for name in (RUN_NAME, LEGACY_RUN_NAME):
+                try:
+                    winreg.DeleteValue(key, name)
+                except FileNotFoundError:
+                    pass
+        return True
+    except Exception:
+        return False
+
+
+def _create_task():
+    """Register the logon task. XML first, legacy /TR shape as fallback."""
+    sid = _current_sid()
+    path = ""
+    if sid:
+        try:
+            import tempfile
+            fd, path = tempfile.mkstemp(prefix="kyro-task-", suffix=".xml")
+            with os.fdopen(fd, "w", encoding="utf-16") as fh:
+                fh.write(task_xml(sid))
+            ok, _msg = _schtasks(["/Create", "/TN", TASK_NAME, "/XML", path,
+                                  "/F"], timeout=20)
+            if ok:
+                return True, ""
+        except Exception:
+            pass
+        finally:
+            if path:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    return _schtasks(["/Create", "/TN", TASK_NAME,
+                      "/TR", launch_command(),
+                      "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
+
+
+def migrate_startup():
+    """Make sure the enabled logon entry exists and points at this exe.
+
+    A Run entry pointing at a requireAdministrator exe cannot elevate
+    silently at sign-in, so it often never appears. The task is rewritten
+    once per elevated launch to refresh the action path and keep the
+    battery / time-limit settings correct. Returns the active kind.
+    """
+    if not IS_WIN:
+        return ""
+    if not _is_admin():
+        return "task" if task_state() else ("run" if _run_state() else "")
+    ok, _err = _create_task()
+    if ok:
+        _remove_run()
+        return "task"
+    return "task" if task_state() else ("run" if _run_state() else "")
+
+
+def set_startup(on):
+    if not IS_WIN:
+        return False, "startup is Windows-only"
+    if on:
+        ok, err = _create_task()
+        if ok:
+            _remove_run()
+            return True, ""
+        rok, rerr = _add_run()     # task scheduler blocked -> old fallback
+        if rok:
+            return True, ""
+        return False, (err or rerr)
+    _schtasks(["/Delete", "/TN", TASK_NAME, "/F"])
+    _remove_run()
+    return True, ""
+
+
+# --------------------------------------------------------------------------
+# Drives
+# --------------------------------------------------------------------------
+def drives():
+    out = []
+    try:
+        if hasattr(os, "listdrives"):
+            roots = list(os.listdrives())
+        else:
+            import ctypes
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            roots = ["%s:\\" % chr(65 + i) for i in range(26) if mask & (1 << i)]
+    except Exception:
+        roots = []
+    if not roots:
+        roots = [os.path.abspath(os.sep)]
+    for root in roots:
+        try:
+            u = shutil.disk_usage(root)
+        except OSError:
+            continue
+        out.append({"path": root, "total": u.total, "used": u.used, "free": u.free})
+    return out
