@@ -1,11 +1,4 @@
-"""KYRO - standalone entry point.
-
-Scans a fixed set of temp/cache locations and deletes only what you tick.
-Starts as a normal user; RUN AS ADMIN on the CLEANER tab relaunches it elevated.
-Without elevation the admin-only categories (Windows Update cache, Prefetch)
-are skipped and some cache reads show 0.
-No license, no network, no input hooks. Requires: customtkinter pillow.
-"""
+"""KYRO entry point: dependency check, then the UI."""
 import os
 import subprocess
 import sys
