@@ -14,15 +14,15 @@ VSVersionInfo(
   kids=[
     StringFileInfo([
       StringTable('040904B0', [
-        StringStruct('CompanyName', 'Synth'),
-        StringStruct('FileDescription', 'KYRO PC Cleaner'),
+        StringStruct('CompanyName', 'teamlaced.org'),
+        StringStruct('FileDescription', 'KYRO System Cleaner'),
         StringStruct('FileVersion', '1.1.0.0'),
         StringStruct('InternalName', 'kyro'),
-        StringStruct('LegalCopyright', 'Copyright (c) 2026 Synth (0synth). MIT License.'),
+        StringStruct('LegalCopyright', 'Copyright (c) 2026 KYRO contributors'),
         StringStruct('OriginalFilename', 'KYRO Cleaner.exe'),
         StringStruct('ProductName', 'KYRO PC Cleaner'),
         StringStruct('ProductVersion', '1.1.0.0'),
-        StringStruct('Comments', 'Free and open-source PC cleaner. https://github.com/0synth/KYRO-Cleaner')
+        StringStruct('Comments', 'Free and open-source system cleaner - https://github.com/account-IlIl/KYRO')
       ])
     ]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
