@@ -1,14 +1,4 @@
-"""
-Safe PC cleaner for KYRO.
-
-Design rules (intentionally conservative):
-  * It only ever looks at a fixed set of well-known temp / cache locations.
-    There is no "enter a path" box - it can't be pointed at arbitrary folders.
-  * Every delete is checked to be INSIDE one of those known roots first.
-  * It never touches your documents, the registry, Program Files, or any
-    system file. Files in use are skipped, not forced.
-  * Scanning is read-only. The UI shows sizes and asks before deleting.
-"""
+"""Cache cleaning, disk analysis and defrag helpers."""
 import glob
 import heapq
 import os
@@ -55,7 +45,7 @@ def _within(path, roots):
 
 
 def _plain_dir(path):
-    """False for junctions/symlinks, so os.walk can never loop."""
+    """False for junctions and symlinks, so os.walk cannot loop."""
     if not IS_WIN:
         return True
     try:
@@ -75,6 +65,149 @@ def iter_files(roots):
                            if _plain_dir(os.path.join(dirpath, d))]
             for fn in files:
                 yield os.path.join(dirpath, fn)
+
+
+# --------------------------------------------------------------------------
+# Running browsers (so the cache is actually closable before it is deleted)
+# --------------------------------------------------------------------------
+BROWSER_EXES = {
+    "chrome.exe": "Chrome",
+    "msedge.exe": "Edge",
+    "brave.exe": "Brave",
+    "firefox.exe": "Firefox",
+    "opera.exe": "Opera",
+    "vivaldi.exe": "Vivaldi",
+}
+
+
+def browser_processes():
+    """[(pid, exe, label)] for running browsers. Empty off Windows."""
+    if not IS_WIN:
+        return []
+    out = []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.windll.kernel32
+        ps = ctypes.WinDLL("psapi", use_last_error=True)
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        arr = (wintypes.DWORD * 4096)()
+        used = wintypes.DWORD()
+        if not ps.EnumProcesses(ctypes.byref(arr), ctypes.sizeof(arr),
+                                ctypes.byref(used)):
+            return []
+        count = used.value // ctypes.sizeof(wintypes.DWORD)
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        for i in range(count):
+            pid = int(arr[i])
+            if not pid:
+                continue
+            h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not h:
+                continue
+            try:
+                size.value = 1024
+                if not k32.QueryFullProcessImageNameW(h, 0, buf,
+                                                     ctypes.byref(size)):
+                    continue
+                name = os.path.basename(buf.value).lower()
+            finally:
+                k32.CloseHandle(h)
+            label = BROWSER_EXES.get(name)
+            if label:
+                out.append((pid, name, label))
+    except Exception:
+        return []
+    return out
+
+
+def close_browsers(procs=None):
+    """Force-terminate browser processes. Returns (killed, failed)."""
+    if not IS_WIN:
+        return 0, 0
+    procs = browser_processes() if procs is None else procs
+    killed = failed = 0
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        PROCESS_TERMINATE = 0x0001
+        for pid, _name, _label in procs:
+            h = k32.OpenProcess(PROCESS_TERMINATE, False, pid)
+            if not h:
+                failed += 1
+                continue
+            try:
+                if k32.TerminateProcess(h, 1):
+                    killed += 1
+                else:
+                    failed += 1
+            finally:
+                k32.CloseHandle(h)
+    except Exception:
+        pass
+    return killed, failed
+
+
+def file_holders(paths, limit=25):
+    """App names holding these files open, via the Restart Manager."""
+    if not IS_WIN or not paths:
+        return []
+    paths = [p for p in paths[:limit] if os.path.exists(p)]
+    if not paths:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class RM_UNIQUE_PROCESS(ctypes.Structure):
+            _fields_ = [("dwProcessId", wintypes.DWORD),
+                        ("ProcessStartTime", wintypes.FILETIME)]
+
+        class RM_PROCESS_INFO(ctypes.Structure):
+            _fields_ = [
+                ("Process", RM_UNIQUE_PROCESS),
+                ("strAppName", wintypes.WCHAR * 256),
+                ("strServiceShortName", wintypes.WCHAR * 64),
+                ("ApplicationType", ctypes.c_uint),
+                ("AppStatus", wintypes.DWORD),
+                ("TSSessionId", wintypes.DWORD),
+                ("bRestartable", wintypes.BOOL),
+            ]
+
+        rm = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+        session = wintypes.DWORD()
+        key = ctypes.create_unicode_buffer(33)
+        if rm.RmStartSession(ctypes.byref(session), 0, key) != 0:
+            return []
+        try:
+            arr = (wintypes.LPCWSTR * len(paths))(*paths)
+            if rm.RmRegisterResources(session, len(paths), arr,
+                                      0, None, 0, None) != 0:
+                return []
+            need = wintypes.UINT(0)
+            count = wintypes.UINT(0)
+            reason = wintypes.DWORD(0)
+            rm.RmGetList(session, ctypes.byref(need), ctypes.byref(count),
+                         None, ctypes.byref(reason))
+            if need.value == 0:
+                return []
+            infos = (RM_PROCESS_INFO * need.value)()
+            count.value = need.value
+            if rm.RmGetList(session, ctypes.byref(need), ctypes.byref(count),
+                            infos, ctypes.byref(reason)) != 0:
+                return []
+            names = set()
+            for i in range(count.value):
+                label = str(infos[i].strAppName or "").strip()
+                if not label:
+                    label = "PID %d" % infos[i].Process.dwProcessId
+                names.add(label)
+            return sorted(names)
+        finally:
+            rm.RmEndSession(session)
+    except Exception:
+        return []
 
 
 # --------------------------------------------------------------------------
@@ -138,8 +271,11 @@ class Category:
                 pass
         return count, total
 
-    def clean(self):
-        """Delete within the known roots only. Return (removed, freed, errors)."""
+    def clean(self, skipped=None):
+        """Delete within the known roots only. Return (removed, freed, errors).
+
+        Paths that could not be removed are appended to `skipped`.
+        """
         if self.kind == "recyclebin":
             items, size, err = empty_recycle()
             return items, size, err
@@ -147,7 +283,7 @@ class Category:
         safe_roots = [os.path.realpath(r) for r in self.roots if r and os.path.isdir(r)]
         for f in iter_files(self.roots):
             rp = os.path.realpath(f)
-            if not _within(rp, safe_roots):   # paranoia: never step outside
+            if not _within(rp, safe_roots):   # never step outside the cache roots
                 errors += 1
                 continue
             try:
@@ -165,9 +301,13 @@ class Category:
                     removed += 1
                     freed += sz
                 except OSError:
-                    errors += 1          # in use / protected -> skip
+                    errors += 1          # locked or protected
+                    if skipped is not None:
+                        skipped.append(rp)
             except OSError:
                 errors += 1
+                if skipped is not None:
+                    skipped.append(rp)
         return removed, freed, errors
 
 
@@ -275,11 +415,10 @@ MIN_BIG_FILE = 1024 * 1024
 
 
 def big_files(root, seconds=25.0, limit=8, folders=6):
-    """Largest files and folders under root, bounded by wall clock.
+    """Top files and folders under root, capped by `seconds`.
 
-    Returns (top_files, top_folders, files_seen, truncated). Files are
-    (size, path); folders are (bytes, path) aggregated three levels deep
-    (for example C:\\Users\\you\\Downloads).
+    Returns (top_files, top_folders, files_seen, truncated); folders are
+    aggregated three levels below the root.
     """
     top = []
     totals = {}
