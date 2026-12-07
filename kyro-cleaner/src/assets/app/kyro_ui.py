@@ -19,7 +19,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 try:
     import pystray
-except Exception:  # tray is a nicety; the app still runs without it
+except Exception:  # tray is optional
     pystray = None
 
 import kyro_cleaner as cleaner
@@ -49,8 +49,7 @@ BAD = "#d4d4dc"
 WHITE = "#ffffff"
 ENTRY_BG = "#0a0a0d"
 
-# One dial for the whole tool: every font and the fixed heights that hold
-# text are sized off this factor. Change it once, not per widget.
+# One scale for every font and the fixed heights that hold text.
 UI_SCALE = 1.15
 
 
@@ -512,8 +511,7 @@ class App:
                                      if p.upper() == sys_drive.upper()), paths[0])
         if fresh:
             self.cfg["start_with_windows"] = True
-        # The live task/run check happens off-thread in _startup_migrate;
-        # a synchronously failed schtasks call must not flip the setting off.
+        # task/run state is checked off-thread in _startup_migrate
         self.startup_kind = ""
 
         root.title("KYRO - PC Cleaner")
@@ -884,12 +882,32 @@ class App:
         if not sel:
             self.clean_status.configure(text="nothing selected", text_color=BAD)
             return
+        force_browsers = False
+        if any(c.key == "browser" for c in sel):
+            running = cleaner.browser_processes()
+            if running:
+                names = ", ".join(sorted({p[2] for p in running}))
+                from tkinter import messagebox
+                if messagebox.askyesno(
+                        "KYRO",
+                        "%s is running.\n\nForce-quit it and clean its cache?"
+                        % names, parent=self.root):
+                    force_browsers = True
+                else:
+                    sel = [c for c in sel if c.key != "browser"]
+                    if not sel:
+                        self.clean_status.configure(text="nothing selected",
+                                                    text_color=BAD)
+                        return
         est = sum(self._clean_last.get(c.key, (0, 0))[1] for c in sel)
         names = "\n".join("  - " + c.label for c in sel)
         from tkinter import messagebox
+        extra = ("\n\nRunning browsers will be force-closed first."
+                 if force_browsers else "")
         if not messagebox.askyesno("KYRO",
                                    "Delete these now?\n\n%s\n\nAbout %s will be freed. "
-                                   "This cannot be undone." % (names, cleaner.human(est)),
+                                   "This cannot be undone.%s" % (names, cleaner.human(est),
+                                                                extra),
                                    parent=self.root):
             return
         self._busy = True
@@ -898,20 +916,29 @@ class App:
         self._clean_buttons(False)
 
         def work():
+            if force_browsers:
+                killed, failed = cleaner.close_browsers()
+                time.sleep(0.6)  # give the killed processes a moment
+                self._post(lambda k=killed, f=failed: self._log(
+                    "force-closed %d browser processes%s" % (
+                        k, " (%d failed)" % f if f else "")))
             removed = freed = errors = 0
+            skipped = []
             for c in sel:
                 try:
-                    r, f, e = c.clean()
+                    r, f, e = c.clean(skipped)
                     removed += r
                     freed += f
                     errors += e
                 except Exception:
                     errors += 1
-            self._post(lambda: self._clean_done(removed, freed, errors, "manual"))
+            holders = cleaner.file_holders(skipped) if skipped else []
+            self._post(lambda: self._clean_done(removed, freed, errors, "manual",
+                                               holders))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _clean_done(self, removed, freed, errors, source):
+    def _clean_done(self, removed, freed, errors, source, holders=None):
         extra = "  (%d skipped/in use)" % errors if errors else ""
         line = "%s: freed %s from %d files%s" % (
             source, cleaner.human(freed), removed, extra)
@@ -921,6 +948,15 @@ class App:
         self._clean_buttons(True)
         self._set_status("READY", self._idle_sub())
         self.stat_last.configure(text=locale_date() + "  " + locale_time())
+        if holders:
+            self._log("skipped files held by: " + ", ".join(holders))
+            from tkinter import messagebox
+            messagebox.showwarning(
+                "KYRO",
+                "Some files were skipped because these applications are "
+                "using them:\n\n" + "\n".join("  - " + h for h in holders) +
+                "\n\nClose them and clean again to remove those files.",
+                parent=self.root)
         self.root.after(650, self._clean_scan)
 
     # ---------------------------------------------------------------- memory
