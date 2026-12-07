@@ -82,9 +82,7 @@ def add_history(cfg, line, stamp):
 
 # --------------------------------------------------------------------------
 # Start with Windows
-# Primary: Task Scheduler ONLOGON task with highest privileges - the elevated
-# exe starts at sign-in without a UAC prompt. Fallback: HKCU Run entry, which
-# Windows will not silently elevate (UAC at sign-in).
+# Logon task (highest privileges, no UAC prompt) with an HKCU Run fallback.
 # --------------------------------------------------------------------------
 TASK_NAME = "KYRO"
 NO_WINDOW = 0x08000000
@@ -332,13 +330,7 @@ def _create_task():
 
 
 def migrate_startup():
-    """Make sure the enabled logon entry exists and points at this exe.
-
-    A Run entry pointing at a requireAdministrator exe cannot elevate
-    silently at sign-in, so it often never appears. The task is rewritten
-    once per elevated launch to refresh the action path and keep the
-    battery / time-limit settings correct. Returns the active kind.
-    """
+    """Refresh the logon entry so it points at this exe. Returns the active kind."""
     if not IS_WIN:
         return ""
     if not _is_admin():
