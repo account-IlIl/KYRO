@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = [('bg.jpg', '.'), ('kyro.ico', '.'), ('logo.png', '.'), ('EULA.txt', '.')]
+datas = [('bg.jpg', '.'), ('kyro.ico', '.'), ('logo.png', '.')]
 datas += collect_data_files('customtkinter')
 
 
