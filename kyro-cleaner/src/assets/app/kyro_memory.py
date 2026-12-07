@@ -1,16 +1,8 @@
-"""KYRO - memory trimmer.
+"""Windows memory helpers, ctypes only.
 
-Independent implementation against documented Windows APIs. No code from
-WinMemoryCleaner (GPL-3) is copied or linked; the techniques are the public
-Windows calls themselves:
-
-  * EmptyWorkingSet          - trims each process working set
-  * NtSetSystemInformation   - purges the standby list (SystemMemoryListInformation)
-  * SetSystemFileCacheSize   - flushes the system file cache
-
-The standby purge and file-cache flush need administrator rights and the
-matching privileges; without them those steps fail closed and the result says
-so. No network, no drivers, no hooks. Requires: ctypes only.
+EmptyWorkingSet trims working sets, NtSetSystemInformation purges the
+standby list and SetSystemFileCacheSize flushes the file cache. The last
+two need admin.
 """
 import ctypes
 import os
@@ -88,7 +80,7 @@ def memory_stats():
 
 
 def _enable_privilege(name):
-    """Best-effort: enable one token privilege. True when the call succeeded."""
+    """Enable one token privilege. True when the call succeeded."""
     try:
         adv = _advapi32()
         k32 = _kernel32()
@@ -189,7 +181,7 @@ def flush_file_cache():
 
 
 def clean():
-    """Run the full pass. Returns a result dict; never raises."""
+    """Run the full pass and return the result dict."""
     before_total, before_avail = memory_stats()
     result = {
         "before_total": before_total,
