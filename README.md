@@ -1,4 +1,4 @@
-Nice little PC cleaner without the bs bloat you get from other cleaners...
+# KYRO — Open source and free, memory and system cleaner.
 
 <img width="1140" height="880" alt="screenshot" src="https://github.com/user-attachments/assets/27a82ff2-91cb-4563-a593-c7868e1268fc" />
 
