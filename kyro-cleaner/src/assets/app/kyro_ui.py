@@ -15,18 +15,17 @@ import webbrowser
 from datetime import datetime
 
 import customtkinter as ctk
-from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageTk
 
 try:
-    import pystray
+    import kyro_tray
 except Exception:  # tray is optional
-    pystray = None
+    kyro_tray = None
 
 import kyro_cleaner as cleaner
 import kyro_memory as memory
 import kyro_settings as settings
 
-TRAY_OK = pystray is not None and sys.platform.startswith("win")
+TRAY_OK = bool(kyro_tray and kyro_tray.available())
 
 W, H = 1140, 880
 MIN_W, MIN_H = 1000, 820
@@ -161,55 +160,30 @@ def _dark_titlebar(root):
 
 
 # --------------------------------------------------------------------------
-# Backdrop: grayscale photo, dark gradient, faint grid, watermark
+# Cached images (Tk loads the PNGs itself; no Pillow in the exe)
 # --------------------------------------------------------------------------
-_src = {}
+_img = {}
 
 
-def _source(name):
-    if name not in _src:
+def photo(name):
+    """Tk image kept referenced for the life of the process."""
+    if name not in _img:
         try:
-            _src[name] = Image.open(asset(name))
+            _img[name] = tk.PhotoImage(file=asset(name))
         except Exception:
-            _src[name] = None
-    return _src[name]
+            _img[name] = None
+    return _img[name]
 
 
-def build_backdrop(w, h):
-    """Grayscale photo, dark gradient, faint 40px grid — the CTheme backdrop."""
-    photo = _source("bg.jpg")
-    if photo is None or w < 8 or h < 8:
+def cover(img, w, h):
+    """Largest integer downscale of img that still fills w x h."""
+    if img is None:
         return None
-    try:
-        g = ImageOps.grayscale(photo.convert("RGB")).convert("RGB")
-        scale = max(w / g.width, h / g.height) * 1.55
-        nw, nh = max(1, int(g.width * scale + 0.5)), max(1, int(g.height * scale + 0.5))
-        g = g.resize((nw, nh), Image.Resampling.LANCZOS)
-        left = max(0, (nw - w) // 2)
-        top = max(0, (nh - h) // 2 + int(h * 0.05))
-        base = g.crop((left, top, left + w, top + h)).convert("RGBA")
-
-        shade = Image.new("RGBA", (w, h))
-        draw = ImageDraw.Draw(shade)
-        top_a, bottom_a = 186, 114
-        for y in range(h):
-            a = int(top_a + (bottom_a - top_a) * (y / max(1, h - 1)))
-            draw.line([(0, y), (w, y)], fill=(6, 6, 8, a))
-        base = Image.alpha_composite(base, shade)
-
-        wash = Image.new("RGBA", (w, h), (255, 255, 255, 8))
-        base = Image.alpha_composite(base, wash)
-
-        grid = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        gd = ImageDraw.Draw(grid)
-        for x in range(40, w, 40):
-            gd.line([(x, 0), (x, h)], fill=(255, 255, 255, 9))
-        for y in range(40, h, 40):
-            gd.line([(0, y), (w, y)], fill=(255, 255, 255, 9))
-        base = Image.alpha_composite(base, grid)
-        return base.convert("RGB")
-    except Exception:
-        return None
+    factor = 1
+    while (img.width() // (factor + 1) >= w
+           and img.height() // (factor + 1) >= h):
+        factor += 1
+    return img if factor == 1 else img.subsample(factor)
 
 
 # --------------------------------------------------------------------------
@@ -291,27 +265,12 @@ class Splash:
         self._animate()
 
     def _mark(self, cx, cy):
-        """Centered logo with a soft halo; None when logo.png is absent."""
-        photo = _source("logo.png")
-        if photo is None:
+        mark = photo("logo_halo.png")
+        if mark is None:
             return None
-        try:
-            img = photo.convert("RGBA")
-            img = img.resize((self.LOGO, self.LOGO), Image.Resampling.LANCZOS)
-
-            halo = Image.new("RGBA", (self.LOGO, self.LOGO), (0, 0, 0, 0))
-            mask = img.getchannel("A").filter(ImageFilter.GaussianBlur(14))
-            mask = mask.point(lambda v: int(v * 0.38))
-            halo.paste(Image.new("RGBA", img.size, (255, 255, 255, 255)),
-                       (0, 0), mask)
-            halo.alpha_composite(img)
-            self._halo = halo
-
-            self._logo_photo = ImageTk.PhotoImage(halo)
-            self.c.create_image(cx, cy, image=self._logo_photo)
-            return self._logo_photo
-        except Exception:
-            return None
+        self._logo_photo = mark
+        self.c.create_image(cx, cy, image=mark)
+        return mark
 
     def _animate(self):
         raw = min(1.0, (time.perf_counter() - self.t0) / self.SPAN)
@@ -370,17 +329,9 @@ class Welcome:
 
         head = ctk.CTkFrame(shell, fg_color="transparent")
         head.pack(fill="x", padx=26, pady=(22, 0))
-        self._mark = None
-        photo = _source("logo.png")
-        if photo is not None:
-            try:
-                img = photo.convert("RGBA").resize((66, 66),
-                                                   Image.Resampling.LANCZOS)
-                self._mark = ctk.CTkImage(light_image=img, dark_image=img,
-                                          size=(66, 66))
-                ctk.CTkLabel(head, text="", image=self._mark).pack(side="left")
-            except Exception:
-                self._mark = None
+        self._mark = photo("logo_66.png")
+        if self._mark is not None:
+            tk.Label(head, image=self._mark, bg=SURFACE, bd=0).pack(side="left")
         col = ctk.CTkFrame(head, fg_color="transparent")
         col.pack(side="left", padx=(14, 0))
         ctk.CTkLabel(col, text="WELCOME TO KYRO", font=_f(18, True, mono=True),
@@ -503,7 +454,7 @@ class App:
         self.clean_size_lbls = {}
         self._clean_last = {}
 
-        self.drives = settings.drives()
+        self.drives = settings.drive_roots()
         paths = [d["path"] for d in self.drives]
         if self.drives and self.cfg.get("disk") not in paths:
             sys_drive = (os.environ.get("SystemDrive") or "C:") + "\\"
@@ -534,9 +485,10 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.bind("<Configure>", self._on_configure)
         self.root.after(80, lambda: self._apply_head_art(self.root.winfo_width()))
-        self.root.after(450, self._clean_scan)
         self.root.after(420, self._maybe_welcome)
         self.root.after(1200, self._startup_migrate)
+        self.root.after(1500, self._self_clean)
+        self.root.after(200, self._load_drive_usage)
         self._drain()
         self._log("session started")
 
@@ -565,13 +517,8 @@ class App:
 
         # brand mark replaces the old status card; status text floats left of it
         self._px = px
-        self._brand_photo = None
-        brand = _source("logo.png")
-        if brand is not None:
-            side = px(90)
-            mark = brand.convert("RGBA").resize((side, side),
-                                                Image.Resampling.LANCZOS)
-            self._brand_photo = ImageTk.PhotoImage(mark)
+        self._brand_photo = photo("logo_96.png")
+        if self._brand_photo is not None:
             self.brand_id = self.head_canvas.create_image(
                 0, 0, anchor="ne", image=self._brand_photo)
         else:
@@ -655,14 +602,15 @@ class App:
             sc = float(ctk.ScalingTracker.get_widget_scaling(self.root))
         except Exception:
             sc = 1.0
-        img = build_backdrop(w, int(round(134 * sc)))
+        h = int(round(134 * sc))
+        img = cover(photo("bg_head.png"), w, h)
         if img is None:
             return
         self._head_w = w
-        self._head_photo = ImageTk.PhotoImage(img)
+        self._head_photo = img
         self.head_canvas.delete("art")
-        self.head_canvas.create_image(0, 0, anchor="nw", image=self._head_photo,
-                                      tags="art")
+        self.head_canvas.create_image(w // 2, h // 2, anchor="center",
+                                      image=img, tags="art")
         self.head_canvas.tag_lower("art")
         self._place_brand(w)
 
@@ -797,7 +745,7 @@ class App:
         self.btn_none = self._button(bar, "NONE", lambda: self._clean_select(False),
                                      width=76, height=38)
         self.btn_none.pack(side="left", padx=(6, 0))
-        self.clean_status = ctk.CTkLabel(bar, text="ready", font=TINY,
+        self.clean_status = ctk.CTkLabel(bar, text="press SCAN to measure", font=TINY,
                                          text_color=MUTED, anchor="w")
         self.clean_status.pack(side="left", padx=(14, 0))
         self.clean_btn = self._button(bar, "CLEAN SELECTED", self._clean_run,
@@ -1315,18 +1263,51 @@ class App:
         self._log("close to tray " + ("enabled" if on else "disabled"))
         self._refresh_settings_ui()
 
-    def _refresh_drives(self):
-        self.drives = settings.drives()
-        values = [d["path"] for d in self.drives] or ["-"]
-        self.disk_menu.configure(values=values)
-        if self.drives and (self.cfg.get("disk") not in values):
-            self.cfg["disk"] = self.drives[0]["path"]
+    def _load_drive_usage(self):
+        """Size the drives off the UI thread; a slow disk must not stall start."""
+        roots = [d["path"] for d in self.drives]
+        if not roots:
+            return
+        box = []
+        lock = threading.Lock()
+        state = {"done": 0}
+
+        def one(path):
+            u = settings.drive_usage(path)
+            with lock:
+                state["done"] += 1
+                if u:
+                    box.append(u)
+                ready = state["done"] == len(roots)
+            if ready:
+                self._post(lambda: self._drives_loaded(list(box)))
+
+        for r in roots:
+            threading.Thread(target=one, args=(r,), daemon=True).start()
+
+    def _drives_loaded(self, out):
+        if self._closed:
+            return
+        if out:
+            self.drives = out
+        paths = [d["path"] for d in self.drives] or ["-"]
+        try:
+            self.disk_menu.configure(values=paths)
+        except Exception:
+            return
+        if self.cfg.get("disk") not in paths:
+            self.cfg["disk"] = self.drives[0]["path"] if self.drives else ""
             self._save()
-        if self.drives:
-            self.disk_menu.set(self.cfg.get("disk") or values[0])
-            self._show_drive_usage(self.cfg.get("disk") or values[0])
+        cur = self.cfg.get("disk") or paths[0]
+        self.disk_menu.set(cur)
+        self._show_drive_usage(cur)
+
+    def _refresh_drives(self):
+        self.drives = settings.drive_roots()
         self._clear_big()
-        self.disk_result.configure(text="drive list refreshed - press scan disk to size it")
+        self.disk_result.configure(
+            text="drive list refreshed - press scan disk to size it")
+        self._load_drive_usage()
 
     def _on_disk_change(self, value):
         if value and value != "-":
@@ -1343,6 +1324,9 @@ class App:
             self.disk_stats.configure(text="drive unavailable")
             return
         pct = (d["used"] / d["total"] * 100.0) if d["total"] else 0
+        if not d["total"]:
+            self.disk_stats.configure(text="%s   measuring ..." % d["path"])
+            return
         self.disk_stats.configure(
             text="%s   total %s   used %s (%.0f%%)   free %s" % (
                 d["path"], cleaner.human(d["total"]), cleaner.human(d["used"]),
@@ -1563,9 +1547,7 @@ class App:
         self._busy = False
         self.disk_opt_btn.configure(text="OPTIMIZE", state="normal")
         self.disk_scan_btn.configure(state="normal")
-        self.drives = settings.drives()
-        self._show_drive_usage(self.cfg.get("disk") or (self.drives[0]["path"]
-                                                         if self.drives else ""))
+        self._load_drive_usage()
         if self._defrag_cancel:
             line = "optimize %s stopped by user" % drive
             self.disk_result.configure(text=line)
@@ -1690,9 +1672,24 @@ class App:
                 fn()
             except Exception:
                 pass
-        delay = 40 if (self._busy or got) else 120
+        delay = 40 if (self._busy or got) else 600
         if not self._closed:
             self._drain_job = self.root.after(delay, self._drain)
+
+    def _self_clean(self):
+        """Drop stale _MEI* folders left in temp by crashed runs."""
+
+        def work():
+            try:
+                dirs, freed = cleaner.clean_own_leftovers()
+            except Exception:
+                return
+            if dirs:
+                self._post(lambda: self._log(
+                    "cleared %d leftover temp folders (%s)" % (
+                        dirs, cleaner.human(freed))))
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- welcome
     def _startup_migrate(self):
@@ -1773,20 +1770,12 @@ class App:
             return
         if not TRAY_OK:
             raise RuntimeError("tray unavailable")
-        photo = _source("logo.png")
-        if photo is not None:
-            img = photo.convert("RGBA").resize((64, 64),
-                                               Image.Resampling.LANCZOS)
-        else:
-            img = Image.new("RGBA", (64, 64), (15, 15, 18, 255))
-        menu = pystray.Menu(
-            pystray.MenuItem("Open KYRO", lambda *_: self._post(self._show_window),
-                             default=True),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Exit KYRO", lambda *_: self._post(self._quit)),
-        )
-        self._tray = pystray.Icon("kyro", img, "KYRO - PC Cleaner", menu)
-        self._tray.run_detached()
+        tray = kyro_tray.Tray(asset("kyro.ico"), "KYRO - PC Cleaner",
+                              lambda: self._post(self._show_window),
+                              lambda: self._post(self._quit))
+        if not tray.start():
+            raise RuntimeError("tray failed to start")
+        self._tray = tray
 
     def _show_window(self):
         try:

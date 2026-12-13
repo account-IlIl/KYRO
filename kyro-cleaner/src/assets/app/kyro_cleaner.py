@@ -2,6 +2,7 @@
 import glob
 import heapq
 import os
+import shutil
 import stat
 import sys
 import tempfile
@@ -208,6 +209,60 @@ def file_holders(paths, limit=25):
             rm.RmEndSession(session)
     except Exception:
         return []
+
+
+# --------------------------------------------------------------------------
+# Own leftovers (PyInstaller _MEI* folders from earlier runs)
+# --------------------------------------------------------------------------
+MEI_PREFIX = "_MEI"
+MEI_MIN_AGE = 60.0
+
+
+def clean_own_leftovers(min_age=MEI_MIN_AGE):
+    """Remove temp folders left behind by earlier runs. Returns (folders, bytes).
+
+    A rename is attempted first: a live extraction keeps its DLLs mapped, so
+    the rename fails and the folder is left alone.
+    """
+    if not IS_WIN:
+        return 0, 0
+    tmp = tempfile.gettempdir()
+    current = os.path.realpath(getattr(sys, "_MEIPASS", "") or "")
+    try:
+        names = os.listdir(tmp)
+    except OSError:
+        return 0, 0
+    folders = freed = 0
+    for name in names:
+        if not name.startswith(MEI_PREFIX):
+            continue
+        path = os.path.join(tmp, name)
+        if not os.path.isdir(path) or os.path.realpath(path) == current:
+            continue
+        try:
+            if time.time() - os.path.getmtime(path) < min_age:
+                continue
+        except OSError:
+            continue
+        dead = path + ".kyro-old"
+        try:
+            os.rename(path, dead)
+        except OSError:
+            continue
+        for dirpath, _dirs, files in os.walk(dead):
+            for fn in files:
+                fp = os.path.join(dirpath, fn)
+                try:
+                    freed += os.path.getsize(fp)
+                except OSError:
+                    pass
+                try:
+                    os.remove(fp)
+                except OSError:
+                    pass
+        shutil.rmtree(dead, ignore_errors=True)
+        folders += 1
+    return folders, freed
 
 
 # --------------------------------------------------------------------------

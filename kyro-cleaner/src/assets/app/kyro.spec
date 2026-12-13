@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = [('bg.jpg', '.'), ('kyro.ico', '.'), ('logo.png', '.')]
+datas = [('bg_head.png', '.'), ('logo_halo.png', '.'), ('logo_66.png', '.'),
+         ('logo_96.png', '.'), ('kyro.ico', '.')]
 datas += collect_data_files('customtkinter')
 
 
@@ -11,14 +12,31 @@ a = Analysis(
     binaries=[],
     datas=datas,
     hiddenimports=['kyro_ui', 'kyro_cleaner', 'kyro_memory', 'kyro_settings',
-                   'pystray', 'pystray._win32'],
+                   'kyro_tray'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['numpy', 'yaml', 'setuptools', 'pip'],
+    excludes=['PIL', 'pystray', 'numpy', 'yaml', 'setuptools', 'pkg_resources',
+              'pip', 'unittest', 'doctest', 'pydoc', 'sqlite3', 'email',
+              'http', 'xml', 'xmlrpc', 'test'],
     noarchive=False,
-    optimize=0,
+    optimize=2,
 )
+
+# tcl/tk ships editors, demos and link libraries the app never opens
+DROP_DIRS = ('tcl/tix8.4.3', 'tcl/nmake', 'tcl/tcl8/', 'tcl/demos', 'tcl/msgs')
+DROP_TAIL = ('.lib', '.sh', 'Config.sh')
+
+
+def _keep(entry):
+    name = entry[0].replace('\\', '/')
+    if name.startswith(DROP_DIRS):
+        return False
+    return not name.endswith(DROP_TAIL)
+
+
+a.datas = [d for d in a.datas if _keep(d)]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(

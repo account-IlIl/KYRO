@@ -362,8 +362,21 @@ def set_startup(on):
 # --------------------------------------------------------------------------
 # Drives
 # --------------------------------------------------------------------------
-def drives():
-    out = []
+def _local_drive(path):
+    """Fixed disks only; removable and network volumes can stall for seconds."""
+    drive = os.path.splitdrive(path)[0]
+    if len(drive) != 2 or drive[1] != ":":
+        return True
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 3
+    except Exception:
+        return True
+
+
+def drive_roots():
+    """Drive list without touching the disks (fast)."""
+    roots = []
     try:
         if hasattr(os, "listdrives"):
             roots = list(os.listdrives())
@@ -375,10 +388,25 @@ def drives():
         roots = []
     if not roots:
         roots = [os.path.abspath(os.sep)]
-    for root in roots:
-        try:
-            u = shutil.disk_usage(root)
-        except OSError:
-            continue
-        out.append({"path": root, "total": u.total, "used": u.used, "free": u.free})
+    out = [{"path": r, "total": 0, "used": 0, "free": 0}
+           for r in roots if _local_drive(r)]
+    return out or [{"path": roots[0], "total": 0, "used": 0, "free": 0}]
+
+
+def drive_usage(path):
+    """Size a single drive; None when it cannot be read."""
+    try:
+        u = shutil.disk_usage(path)
+    except OSError:
+        return None
+    return {"path": path, "total": u.total, "used": u.used, "free": u.free}
+
+
+def drives():
+    """Drive list with usage. Blocks, so the UI calls it on a thread."""
+    out = []
+    for d in drive_roots():
+        u = drive_usage(d["path"])
+        if u:
+            out.append(u)
     return out

@@ -1,7 +1,10 @@
 @echo off
-rem Builds a standalone KYRO Cleaner.exe (no Python needed to run it)
-python -m pip install --quiet pillow customtkinter pystray pyinstaller
-python -m PyInstaller --noconsole --onefile --uac-admin --add-data "bg.jpg;." --add-data "kyro.ico;." --add-data "logo.png;." --collect-data customtkinter --collect-submodules pystray --hidden-import kyro_ui --hidden-import kyro_cleaner --hidden-import kyro_settings --exclude-module numpy --exclude-module yaml --exclude-module setuptools --exclude-module pip --icon kyro.ico --name "KYRO Cleaner" kyro.py
+rem Builds a standalone KYRO Cleaner.exe (no Python needed to run it).
+rem Pillow is only used here, by make_assets.py, to bake the PNGs.
+cd /d "%~dp0"
+python -m pip install --quiet customtkinter pyinstaller pillow
+python make_assets.py || exit /b 1
+python -m PyInstaller --clean --noconfirm kyro.spec
 echo.
 echo Done! Your exe is dist\KYRO Cleaner.exe
 pause

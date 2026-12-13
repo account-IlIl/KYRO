@@ -1,6 +1,6 @@
 @echo off
 title KYRO
-python -m pip install --quiet pillow customtkinter
+python -m pip install --quiet customtkinter
 if errorlevel 1 (
   echo.
   echo Python was not found or pip failed. Install Python 3 from https://python.org
