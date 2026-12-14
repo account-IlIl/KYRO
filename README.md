@@ -2,7 +2,7 @@
   <img src="kyro-cleaner/src/assets/app/logo.png" alt="KYRO logo â€” silver K emblem" width="256">
 </p>
 
-# KYRO â€” local Windows temp, cache, memory and disk cleaner
+# KYRO — local Windows temp, cache, memory and disk cleaner
 
 KYRO measures a fixed set of temp and cache locations, shows what each one
 is holding, and deletes only the categories you tick. It also trims memory,
