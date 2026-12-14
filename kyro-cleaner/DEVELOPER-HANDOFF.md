@@ -89,7 +89,8 @@ the temporary-files category.
   `bg_head.png`, a pre-baked grayscale photo with shade and 40 px grid, loaded
   by Tk and integer-downscaled to cover the band — no runtime image work, no
   Pillow. `make_assets.py` regenerates it from `bg.jpg`. The footer holds a
-  single clickable `discord.teamlaced.org` link that opens the Discord invite.
+  single clickable SUPPORT button in the footer that opens
+  `https://ox0n.cloud/`.
   The header art is re-picked, debounced, on width change and honours
   CustomTkinter widget scaling. `_dark_titlebar()` sets the DWM caption to
   `#0f0f12` with light text.

@@ -107,8 +107,8 @@ function Preview() {
           </div>
         </div>
         <div className="flex items-center justify-center border-t border-neutral-800 px-3 py-1.5 text-[6px]">
-          <a href="https://discord.teamlaced.org" className="text-neutral-500 underline underline-offset-2">
-            discord.teamlaced.org
+          <a href="https://ox0n.cloud/" className="border border-neutral-700 px-2 py-1.5 text-[7px] font-bold text-neutral-300">
+            SUPPORT
           </a>
         </div>
       </div>

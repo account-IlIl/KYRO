@@ -595,22 +595,16 @@ class App:
         ctk.CTkFrame(self.root, height=1, fg_color=LINE, corner_radius=0).pack(
             side="top", fill="x")
 
-        # footer: one clickable site link
+        # footer: one clickable support button
         ctk.CTkFrame(self.root, height=1, fg_color=LINE, corner_radius=0).pack(
             side="bottom", fill="x")
         foot = ctk.CTkFrame(self.root, height=38, fg_color=SURFACE_ALT,
                             corner_radius=0)
         foot.pack(side="bottom", fill="x")
         foot.pack_propagate(False)
-        self.foot_link = ctk.CTkLabel(foot, text="discord.teamlaced.org",
-                                      font=_f(10, mono=True), text_color=MUTED,
-                                      cursor="hand2")
+        self.foot_link = self._button(foot, "SUPPORT", self._open_site,
+                                      width=110, height=30)
         self.foot_link.pack(expand=True)
-        self.foot_link.bind("<Button-1>", lambda _: self._open_site())
-        self.foot_link.bind("<Enter>",
-                            lambda _: self.foot_link.configure(text_color=WHITE))
-        self.foot_link.bind("<Leave>",
-                            lambda _: self.foot_link.configure(text_color=MUTED))
 
         self.content = ctk.CTkFrame(self.root, fg_color="transparent",
                                     corner_radius=0)
@@ -1983,7 +1977,7 @@ class App:
 
     def _open_site(self):
         try:
-            webbrowser.open("https://discord.teamlaced.org")
+            webbrowser.open("https://ox0n.cloud/")
         except Exception:
             pass
 
