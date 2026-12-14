@@ -19,6 +19,7 @@ LEGACY_RUN_NAME = "laced-cleaner"
 DEFAULTS = {
     "start_with_windows": False,
     "close_to_tray": True,
+    "check_for_updates": True,
     "first_run": True,
     "history": [],
     "disk": "",
@@ -36,6 +37,7 @@ def _clean(cfg):
         out.update({k: v for k, v in cfg.items() if k in DEFAULTS or k == "history"})
     out["start_with_windows"] = bool(out.get("start_with_windows"))
     out["close_to_tray"] = bool(out.get("close_to_tray"))
+    out["check_for_updates"] = bool(out.get("check_for_updates"))
     out["first_run"] = bool(out.get("first_run"))
     hist = out.get("history")
     out["history"] = [str(x) for x in hist][-200:] if isinstance(hist, list) else []

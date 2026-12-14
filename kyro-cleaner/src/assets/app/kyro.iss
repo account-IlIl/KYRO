@@ -25,7 +25,7 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=dist\installer
-OutputBaseFilename=KYRO-Setup-{#MyAppVersion}
+OutputBaseFilename=KYRO-Setup
 SetupIconFile=kyro.ico
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -51,7 +51,7 @@ Name: "{group}\Uninstall KYRO Cleaner"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\KYRO Cleaner"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\kyro.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,KYRO Cleaner}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,KYRO Cleaner}"; Flags: nowait postinstall
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

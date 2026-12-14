@@ -4,7 +4,7 @@ import bgUrl from './assets/app/bg.jpg?url';
 import icoUrl from './assets/app/kyro.ico?url';
 import logoUrl from './assets/app/logo.png?url';
 import headUrl from './assets/app/bg_head.png?url';
-import haloUrl from './assets/app/logo_halo.png?url';
+import haloUrl from './assets/app/logo_260.png?url';
 import logo66Url from './assets/app/logo_66.png?url';
 import logo96Url from './assets/app/logo_96.png?url';
 import script from './assets/app/kyro.py?raw';
@@ -141,7 +141,7 @@ export default function App() {
       dir.file('requirements.txt', crlf(reqs));
       dir.file('bg.jpg', await (await fetch(bgUrl)).blob());
       dir.file('bg_head.png', await (await fetch(headUrl)).blob());
-      dir.file('logo_halo.png', await (await fetch(haloUrl)).blob());
+      dir.file('logo_260.png', await (await fetch(haloUrl)).blob());
       dir.file('logo_66.png', await (await fetch(logo66Url)).blob());
       dir.file('logo_96.png', await (await fetch(logo96Url)).blob());
       dir.file('kyro.ico', await (await fetch(icoUrl)).blob());

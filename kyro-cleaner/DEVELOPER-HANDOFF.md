@@ -31,7 +31,7 @@ kyro-cleaner/
 │     ├─ README.txt          # end-user instructions
 │     ├─ bg.jpg             # source photo for bg_head.png
 │     ├─ bg_head.png        # header art (photo, shade and grid baked)
-│     ├─ logo_halo.png, logo_66.png, logo_96.png
+│     ├─ logo_260.png, splash_bg.png, logo_66.png, logo_96.png
 │     └─ kyro.ico           # window/exe/tray icon
 ├─ index.html, package.json, package-lock.json, tsconfig.json, vite.config.ts
 └─ DEVELOPER-HANDOFF.md
@@ -93,10 +93,11 @@ the temporary-files category.
   The header art is re-picked, debounced, on width change and honours
   CustomTkinter widget scaling. `_dark_titlebar()` sets the DWM caption to
   `#0f0f12` with light text.
-- Four pages: CLEANER, MEMORY, SETTINGS, LOG, plus the `Splash` intro — centered
-  `logo_halo.png` over the grid, then a 2 s eased progress bar
-  and the version stamp. The splash falls back to the `K Y R O` wordmark if
-  the image is missing.
+- Four pages: CLEANER, MEMORY, SETTINGS, LOG, plus the `Splash` intro — a
+  transparent borderless window (colorkeyed magenta, applied to the canvas
+  HWND as a layered window) floating the baked `splash_bg.png` emblem over
+  the desktop, then a 2 s eased progress bar and the version stamp. The
+  splash falls back to canvas-drawn text if the image is missing.
 - `Welcome` is the one-time first-run modal. Two checkboxes, both on by
   default: START WITH WINDOWS registers the logon task on CONTINUE;
   CLOSE TO TRAY sets `close_to_tray`. `cfg["first_run"]` flips to false
@@ -212,10 +213,10 @@ The bat installs `customtkinter`, `pyinstaller` and `pillow`, runs
 `make_assets.py` to rebake the PNGs, then builds `kyro.spec`.
 Output: `dist\KYRO Cleaner.exe`, ~11.6 MB.
 
-- The spec bundles `bg_head.png`, `logo_halo.png`, `logo_66.png`,
-  `logo_96.png` and `kyro.ico`, plus the customtkinter data files. Hidden
-  imports: `kyro_ui`, `kyro_cleaner`, `kyro_memory`, `kyro_settings`,
-  `kyro_tray`.
+- The spec bundles `bg_head.png`, `logo_260.png`, `splash_bg.png`,
+  `logo_66.png`, `logo_96.png` and `kyro.ico`, plus the customtkinter data
+  files. Hidden imports: `kyro_ui`, `kyro_cleaner`, `kyro_memory`,
+  `kyro_settings`, `kyro_tray`.
 - Excluded: `PIL`, `pystray`, `numpy`, `yaml`, `setuptools`, `pkg_resources`,
   `pip`, `unittest`, `doctest`, `pydoc`, `sqlite3`, `email`, `http`, `xml`,
   `xmlrpc`, `test`. Dropping Pillow and pystray is what took the build from
@@ -240,7 +241,8 @@ locates it in `%LOCALAPPDATA%\Programs` or `Program Files`).
 
 - Portable: `dist\KYRO Cleaner.exe` — single file, run it anywhere, nothing
   to install. This is the same exe `build_exe.bat` produces.
-- Installer: `dist\installer\KYRO-Setup-1.1.0.exe` (~14 MB). Per-user by
+- Installer: `dist\installer\KYRO-Setup.exe` (~14 MB, unversioned name so
+  the updater can find it). Per-user by
   default (`PrivilegesRequired=lowest`, installs to
   `%LOCALAPPDATA%\Programs\KYRO Cleaner`, no UAC); the wizard offers an
   all-users install to Program Files when elevated
@@ -258,11 +260,28 @@ locates it in `%LOCALAPPDATA%\Programs` or `Program Files`).
   installed exe, then silent uninstall — files, shortcuts and the registry
   entry all removed cleanly.
 
+### Updates (`kyro_updater.py`)
+- Ported from AZUL's updater: launch-time (2.5 s after start) and manual
+  CHECK NOW checks against `account-IlIl/KYRO` latest release on GitHub,
+  ETag-revalidated and cached in `%APPDATA%\kyro\update_state.json`
+  (12 h freshness window, per-version skip). `KYRO_NO_UPDATE_CHECK=1`
+  disables the launch check. Failures only log — never block startup.
+- Settings has a CHECK FOR UPDATES switch (`check_for_updates`, default on).
+  Consent dialog offers Download & Install (installed builds: silent
+  elevated Inno upgrade), Portable EXE instead (frozen builds: detached
+  PowerShell helper replaces the exe after exit and relaunches), Skip this
+  version, or Later. Source runs get the installer download instead.
+- Downloads are verified against the release's `SHA256SUMS.txt` and the
+  update aborts on any mismatch or missing checksum. Asset names are fixed
+  (`KYRO-Setup.exe`, `KYRO-Cleaner.exe`); `build_installer.bat` stages both
+  plus `SHA256SUMS.txt` in `dist\installer\` for upload.
+
 Nuitka alternate (optional):
 ```
 python -m nuitka --standalone --onefile --enable-plugin=tk-inter --lto=no ^
   --include-data-files=bg_head.png=bg_head.png ^
-  --include-data-files=logo_halo.png=logo_halo.png ^
+  --include-data-files=logo_260.png=logo_260.png ^
+  --include-data-files=splash_bg.png=splash_bg.png ^
   --include-data-files=logo_66.png=logo_66.png ^
   --include-data-files=logo_96.png=logo_96.png ^
   --include-data-files=kyro.ico=kyro.ico ^

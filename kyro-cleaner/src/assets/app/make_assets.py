@@ -5,7 +5,7 @@ Run this after editing bg.jpg or logo.png.
 """
 import os
 
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -42,16 +42,57 @@ def head_art():
     base.convert("RGB").save(os.path.join(HERE, "bg_head.png"), optimize=True)
 
 
-def logo_halo():
-    """Splash mark: logo with a soft white halo behind it."""
+def splash_bg():
+    """Whole splash art (logo, captions, bar track), alpha binarized.
+
+    Baked so no canvas text has to antialias against the colorkey.
+    """
+    import re
+
+    from PIL import ImageFont
+
+    img = Image.new("RGBA", (700, 500), (0, 0, 0, 0))
+    logo = Image.open(os.path.join(HERE, "logo_260.png")).convert("RGBA")
+    img.alpha_composite(logo, ((700 - 260) // 2, 196 - 130))
+
+    def font(name, size):
+        for path in (os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                                  "Fonts", name), name):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+        return ImageFont.load_default()
+
+    d = ImageDraw.Draw(img)
+    d.text((350, 350), "S Y S T E M   C L E A N E R",
+           font=font("segoeuib.ttf", 17), fill=(152, 152, 164, 255),
+           anchor="mm")
+    d.line([(200, 376), (500, 376)], fill=(72, 72, 82, 255), width=1)
+    d.rounded_rectangle([200, 403, 500, 409], radius=3,
+                        fill=(28, 28, 33, 255))
+    ui_src = open(os.path.join(HERE, "kyro_ui.py"), encoding="utf-8").read()
+    m = re.search(r'VERSION = "([^"]+)"', ui_src)
+    version = m.group(1) if m else ""
+    if version:
+        d.text((350, 448), "v" + version, font=font("consola.ttf", 12),
+               fill=(72, 72, 82, 255), anchor="mm")
+    alpha = img.getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+    img.putalpha(alpha)
+    img.save(os.path.join(HERE, "splash_bg.png"), optimize=True)
+
+
+def splash_mark():
+    """Splash logo: transparent, resized (the splash window is colorkeyed).
+
+    Alpha is binarized so semi-transparent edge pixels cannot blend with
+    the key color and leave a fringe.
+    """
     src = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
-    src = src.resize((216, 216), Image.Resampling.LANCZOS)
-    halo = Image.new("RGBA", src.size, (0, 0, 0, 0))
-    mask = src.getchannel("A").filter(ImageFilter.GaussianBlur(14))
-    mask = mask.point(lambda v: int(v * 0.38))
-    halo.paste(Image.new("RGBA", src.size, (255, 255, 255, 255)), (0, 0), mask)
-    halo.alpha_composite(src)
-    halo.save(os.path.join(HERE, "logo_halo.png"), optimize=True)
+    src = src.resize((260, 260), Image.Resampling.LANCZOS)
+    alpha = src.getchannel("A").point(lambda v: 255 if v >= 128 else 0)
+    src.putalpha(alpha)
+    src.save(os.path.join(HERE, "logo_260.png"), optimize=True)
 
 
 def plain(name, size):
@@ -60,9 +101,19 @@ def plain(name, size):
         os.path.join(HERE, name), optimize=True)
 
 
+def icon():
+    """Multi-size kyro.ico for the window, tray, exe and installer."""
+    src = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
+    src.save(os.path.join(HERE, "kyro.ico"), format="ICO",
+             sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
+                    (128, 128), (256, 256)])
+
+
 if __name__ == "__main__":
     head_art()
-    logo_halo()
+    splash_mark()
+    splash_bg()
     plain("logo_96.png", (96, 96))
     plain("logo_66.png", (66, 66))
+    icon()
     print("assets written to", HERE)

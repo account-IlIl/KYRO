@@ -33,13 +33,20 @@ dependencies, packaging, or user-facing workflows.
 - Releases ship two ways from the same exe: portable `KYRO Cleaner.exe` and
   the Inno Setup installer (`kyro.iss`, built by `build_installer.bat`).
   Keep installer version, `kyro_version.txt` and `VERSION` in sync.
+- Updates: `kyro_updater.py` checks `account-IlIl/KYRO` latest release at
+  launch (ETag-cached, skippable per version, off via
+  `KYRO_NO_UPDATE_CHECK` or the Settings switch). Downloads must verify
+  against the release `SHA256SUMS.txt`; never install an unverified asset.
+  Release assets use fixed names `KYRO-Setup.exe` / `KYRO-Cleaner.exe`.
 
 ## Data boundaries
 
 - The cleaner touches only fixed, well-known temp/cache roots listed in
   `kyro_cleaner.py`. Never add an arbitrary-path sweep or force-delete.
-- No network calls, hooks, or background services. Cleaning only runs when the
-  user presses the button; nothing is scheduled inside the app.
+- No network calls except the optional update check (GitHub Releases,
+  Settings switch, off by default in tests via KYRO_NO_UPDATE_CHECK),
+  hooks, or background services. Cleaning only runs when the user presses
+  the button; nothing is scheduled inside the app.
 - Data boundaries: settings live at `%APPDATA%\kyro\cleaner.json`. Startup is
   a Task Scheduler `ONLOGON` task named `KYRO` with `/RL HIGHEST`; the HKCU
   Run value of the same name is the fallback only. `migrate_startup()`

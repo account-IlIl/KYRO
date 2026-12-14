@@ -8,6 +8,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -24,6 +25,7 @@ except Exception:  # tray is optional
 import kyro_cleaner as cleaner
 import kyro_memory as memory
 import kyro_settings as settings
+import kyro_updater as updater
 
 TRAY_OK = bool(kyro_tray and kyro_tray.available())
 
@@ -219,7 +221,7 @@ class Tooltip:
 class Splash:
     """Logo + progress bar intro. No text ticks, no fake log lines."""
     SPAN = 2.0
-    LOGO = 216
+    LOGO = 260
 
     def __init__(self, root, on_done):
         self.on_done = on_done
@@ -227,45 +229,73 @@ class Splash:
         self.W, self.H = 700, 500
         self.win = tk.Toplevel(root)
         self.win.overrideredirect(True)
-        self.win.configure(bg=INK)
+        # transparent window: only the logo, text and bar float over the
+        # desktop instead of a black slab. Magenta is the key color.
+        key = "#ff00ff" if sys.platform.startswith("win") else INK
+        self.win.configure(bg=key)
         self.win.attributes("-topmost", True)
         sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
         self.win.geometry("%dx%d+%d+%d" % (self.W, self.H, (sw - self.W) // 2,
                                            (sh - self.H) // 2))
-        self.c = tk.Canvas(self.win, width=self.W, height=self.H, bg=INK,
+        self.c = tk.Canvas(self.win, width=self.W, height=self.H, bg=key,
                            highlightthickness=0)
         self.c.pack(fill="both", expand=True)
 
-        for x in range(0, self.W, 40):
-            self.c.create_line(x, 0, x, self.H, fill="#101013")
-        for y in range(0, self.H, 40):
-            self.c.create_line(0, y, self.W, y, fill="#101013")
-
         cx = self.W // 2
-        self._logo_photo = self._mark(cx, 196)
-        if self._logo_photo is None:
-            self.c.create_text(cx, 196, text="K Y R O", fill=TEXT,
-                               font=_f(46, True, mono=True))
-
-        self.c.create_text(cx, 350, text="S Y S T E M   C L E A N E R",
-                           fill=MUTED, font=_f(10, True))
-        self.c.create_line(cx - 150, 376, cx + 150, 376, fill=LINE)
-
+        bg = photo("splash_bg.png")
         self.bar_x0, self.bar_x1, self.bar_y = cx - 150, cx + 150, 406
         self.bar_w = 6
-        self.c.create_line(self.bar_x0, self.bar_y, self.bar_x1, self.bar_y,
-                           fill=RAISED, width=self.bar_w, capstyle=tk.ROUND)
-        self.fill = self.c.create_line(self.bar_x0, self.bar_y, self.bar_x0,
-                                       self.bar_y, fill=WHITE,
-                                       width=self.bar_w, capstyle=tk.ROUND)
-        self.c.create_text(cx, 448, text="v" + VERSION, fill=LINE,
-                           font=_f(9, mono=True))
+        if bg is not None:
+            self._logo_photo = bg
+            self.c.create_image(0, 0, anchor="nw", image=bg)
+        else:
+            self._logo_photo = self._mark(cx, 196)
+            if self._logo_photo is None:
+                self.c.create_text(cx, 196, text="K Y R O", fill=TEXT,
+                                   font=_f(46, True, mono=True))
+            self.c.create_text(cx, 350, text="S Y S T E M   C L E A N E R",
+                               fill=MUTED, font=_f(12, True))
+            self.c.create_line(cx - 150, 376, cx + 150, 376, fill=LINE)
+            self.c.create_line(self.bar_x0, self.bar_y, self.bar_x1, self.bar_y,
+                               fill=RAISED, width=self.bar_w, capstyle=tk.ROUND)
+            self.c.create_text(cx, 448, text="v" + VERSION, fill=LINE,
+                               font=_f(9, mono=True))
+        self.fill = self.c.create_rectangle(
+            self.bar_x0, self.bar_y - 3, self.bar_x0, self.bar_y + 3,
+            fill=WHITE, outline="")
 
+        self._apply_transparency(key)
         self.t0 = time.perf_counter()
         self._animate()
 
+    def _apply_transparency(self, key):
+        """Colorkey the splash window and its canvas so `key` pixels vanish."""
+        if key == INK:
+            return
+        try:
+            self.win.update()
+            self.win.wm_attributes("-transparentcolor", key)
+            u32 = ctypes.windll.user32
+            u32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                              ctypes.c_ssize_t]
+            u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+            u32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            u32.SetLayeredWindowAttributes.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte,
+                ctypes.c_uint32]
+            r, g, b = 255, 0, 255
+            colorkey = r | (g << 8) | (b << 16)
+            for widget in (self.win, self.c):
+                hwnd = widget.winfo_id()
+                style = u32.GetWindowLongPtrW(hwnd, -20)
+                u32.SetWindowLongPtrW(hwnd, -20, style | 0x80000)
+                u32.SetLayeredWindowAttributes(hwnd, colorkey, 0, 1)
+        except Exception:
+            pass
+
     def _mark(self, cx, cy):
-        mark = photo("logo_halo.png")
+        mark = photo("logo_260.png")
         if mark is None:
             return None
         self._logo_photo = mark
@@ -276,7 +306,7 @@ class Splash:
         raw = min(1.0, (time.perf_counter() - self.t0) / self.SPAN)
         p = raw * raw * (3.0 - 2.0 * raw)
         x = self.bar_x0 + (self.bar_x1 - self.bar_x0) * p
-        self.c.coords(self.fill, self.bar_x0, self.bar_y, x, self.bar_y)
+        self.c.coords(self.fill, self.bar_x0, self.bar_y - 3, x, self.bar_y + 3)
         if raw < 1.0:
             self.win.after(16, self._animate)
         else:
@@ -448,6 +478,10 @@ class App:
         self.startup_checked = False
         self._mem_busy = False
         self._mem_job = None
+        self._update_dialog = None
+        self._update_cancel = threading.Event()
+        self._update_latest = ""
+        self._update_checked_at = ""
 
         self.clean_cats = cleaner.default_categories()
         self.clean_vars = {}
@@ -489,6 +523,7 @@ class App:
         self.root.after(1200, self._startup_migrate)
         self.root.after(1500, self._self_clean)
         self.root.after(200, self._load_drive_usage)
+        self.root.after(2500, self._check_updates_async)
         self._drain()
         self._log("session started")
 
@@ -1084,6 +1119,29 @@ class App:
             justify="left", wraplength=1000)
         self.tray_note.pack(fill="x", padx=16, pady=(2, 8))
 
+        # updates
+        card = self._card(scroll)
+        card.pack(fill="x", pady=(0, 8))
+        top = ctk.CTkFrame(card, fg_color="transparent")
+        top.pack(fill="x", padx=16, pady=(12, 0))
+        ctk.CTkLabel(top, text="CHECK FOR UPDATES", font=_f(10, True),
+                     text_color=TEXT).pack(side="left")
+        self.update_var = tk.BooleanVar(value=bool(self.cfg.get("check_for_updates", True)))
+        self.update_switch = ctk.CTkSwitch(
+            top, text="", variable=self.update_var, command=self._toggle_update_check,
+            switch_width=50, switch_height=26, progress_color=SOFT,
+            button_color=WHITE, button_hover_color=WHITE, fg_color=RAISED)
+        self.update_switch.pack(side="right")
+        self.update_note = ctk.CTkLabel(
+            card, text="", font=TINY, text_color=MUTED, anchor="w",
+            justify="left", wraplength=1000)
+        self.update_note.pack(fill="x", padx=16, pady=(2, 0))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(6, 8))
+        self.update_check_btn = self._button(row, "CHECK NOW", self._check_now,
+                                             width=110, height=34)
+        self.update_check_btn.pack(side="left")
+
         # disk
         card = self._card(scroll)
         card.pack(fill="x", pady=(0, 8))
@@ -1202,6 +1260,15 @@ class App:
             self.tray_switch.configure(state="disabled")
             self.tray_note.configure(
                 text="Tray support is not available in this build; X quits.")
+        self.update_var.set(bool(self.cfg.get("check_for_updates", True)))
+        if not self.cfg.get("check_for_updates", True):
+            upd = "Update checks are off."
+        elif self._update_checked_at:
+            upd = "Last checked %s  -  latest release %s." % (
+                self._update_checked_at, self._update_latest or VERSION)
+        else:
+            upd = "Checked on launch against GitHub Releases."
+        self.update_note.configure(text=upd)
         if self.drives:
             cur = self.cfg.get("disk") or self.drives[0]["path"]
             self.disk_menu.set(cur)
@@ -1262,6 +1329,274 @@ class App:
         self._save()
         self._log("close to tray " + ("enabled" if on else "disabled"))
         self._refresh_settings_ui()
+
+    # ---------------------------------------------------------------- updates
+    def _toggle_update_check(self):
+        on = bool(self.update_var.get())
+        self.cfg["check_for_updates"] = on
+        self._save()
+        self._log("update checks " + ("on" if on else "off"))
+        self._refresh_settings_ui()
+        if on:
+            self._check_updates_async()
+
+    def _check_now(self):
+        self._check_updates_async(manual=True)
+
+    def _check_updates_async(self, manual=False):
+        if self._closed:
+            return
+        if not manual:
+            if os.environ.get("KYRO_NO_UPDATE_CHECK"):
+                return
+            if not self.cfg.get("check_for_updates", True):
+                return
+
+        def work():
+            try:
+                # force=True: every launch revalidates via ETag (304 = free)
+                info, latest, err = updater.check_for_update(
+                    VERSION, settings.APP_DIR, force=True)
+            except Exception as e:
+                info, latest, err = None, None, str(e)
+            self._update_latest = latest or ""
+            self._update_checked_at = locale_date() + "  " + locale_time()
+            if err and not info:
+                self._post(lambda: self._update_check_failed(err, manual))
+            elif info:
+                self._post(lambda: self._show_update_dialog(info))
+            elif manual:
+                self._post(lambda: self._update_up_to_date(latest))
+
+        threading.Thread(target=work, daemon=True,
+                         name="kyro-update-check").start()
+
+    def _update_check_failed(self, err, manual):
+        if self._closed:
+            return
+        self._log("[update] check failed: %s" % err)
+        self._refresh_settings_ui()
+        if manual:
+            from tkinter import messagebox
+            messagebox.showwarning(
+                "KYRO", "Update check failed:\n\n%s" % err, parent=self.root)
+
+    def _update_up_to_date(self, latest):
+        if self._closed:
+            return
+        self._refresh_settings_ui()
+        from tkinter import messagebox
+        text = "You're up to date.\n\nKYRO %s is the latest release." % VERSION
+        if latest and latest != VERSION:
+            text += "\n(latest: %s)" % latest
+        messagebox.showinfo("KYRO", text, parent=self.root)
+
+    def _show_update_dialog(self, info):
+        if self._update_dialog is not None:
+            try:
+                self._update_dialog.lift()
+                return
+            except Exception:
+                self._update_dialog = None
+        win = tk.Toplevel(self.root)
+        self._update_dialog = win
+        win.configure(bg=LINE)
+        win.title("KYRO update available")
+        win.transient(self.root)
+        win.resizable(False, False)
+        try:
+            self.root.update_idletasks()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            x = max(0, rx + (rw - 560) // 2)
+            y = max(0, ry + (rh - 330) // 2)
+            win.geometry("560x330+%d+%d" % (x, y))
+        except Exception:
+            win.geometry("560x330")
+
+        outer = tk.Frame(win, bg=LINE)
+        outer.pack(fill="both", expand=True)
+        shell = ctk.CTkFrame(outer, fg_color=SURFACE, corner_radius=0)
+        shell.pack(fill="both", expand=True, padx=1, pady=1)
+        body = ctk.CTkFrame(shell, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=26, pady=(20, 18))
+
+        ctk.CTkLabel(body, text="KYRO %s -> %s is available" % (VERSION, info.version),
+                     font=_f(15, True), text_color=TEXT, anchor="w").pack(fill="x")
+        ctk.CTkLabel(body, text=info.name or info.tag, font=TINY,
+                     text_color=MUTED, anchor="w").pack(fill="x", pady=(2, 0))
+
+        installed = updater.is_installed()
+        frozen = updater.is_frozen()
+        if installed:
+            mode, primary_text = "setup", "Download & Install"
+        elif frozen:
+            mode, primary_text = "portable", "Download & Replace"
+        else:
+            mode, primary_text = "setup", "Download Installer"
+        found = updater.asset_for(info, mode)
+        size_txt = ""
+        if found and found[1].get("size"):
+            size_txt = "Download size: %.1f MB. " % (found[1]["size"] / 1e6)
+        ctk.CTkLabel(body, text=size_txt + "Your settings and history are kept. "
+                     "KYRO closes to finish updating - relaunch it when the "
+                     "installer completes.",
+                     font=TINY, text_color=MUTED, anchor="w", justify="left",
+                     wraplength=500).pack(fill="x", pady=(8, 0))
+
+        self._update_status_var = tk.StringVar(value="")
+        ctk.CTkLabel(body, textvariable=self._update_status_var, font=TINY,
+                     text_color=SOFT, anchor="w", justify="left",
+                     wraplength=500).pack(fill="x", pady=(6, 0))
+        self._update_bar = ctk.CTkProgressBar(
+            body, height=8, fg_color=RAISED, progress_color=WHITE)
+        self._update_bar.set(0)
+
+        def close_dialog(cancel=False):
+            if cancel:
+                self._update_cancel.set()
+            self._update_dialog = None
+            try:
+                win.destroy()
+            except Exception:
+                pass
+
+        btns = ctk.CTkFrame(body, fg_color="transparent")
+        btns.pack(side="bottom", fill="x", pady=(14, 0))
+        buttons = []
+        primary = self._button(
+            btns, primary_text,
+            lambda: self._start_update_download(info, mode),
+            primary=True, width=180, height=38)
+        primary.pack(side="left")
+        buttons.append(primary)
+        if installed and frozen:
+            alt = self._button(btns, "Portable EXE instead",
+                               lambda: self._start_update_download(info, "portable"),
+                               width=190, height=38)
+            alt.pack(side="left", padx=(6, 0))
+            buttons.append(alt)
+
+        def skip():
+            updater.skip_version(settings.APP_DIR, info.version)
+            self._log("[update] skipped version %s" % info.version)
+            close_dialog()
+
+        skip_btn = self._button(btns, "Skip this version", skip,
+                                width=140, height=38)
+        skip_btn.pack(side="left", padx=(6, 0))
+        buttons.append(skip_btn)
+        later_btn = self._button(btns, "Later", lambda: close_dialog(cancel=True),
+                                 width=90, height=38)
+        later_btn.pack(side="right")
+        buttons.append(later_btn)
+        self._update_buttons = buttons
+        win.protocol("WM_DELETE_WINDOW", lambda: close_dialog(cancel=True))
+        win.lift()
+        try:
+            win.focus_force()
+        except Exception:
+            pass
+
+    def _start_update_download(self, info, mode):
+        self._update_cancel.clear()
+        for b in getattr(self, "_update_buttons", []):
+            try:
+                b.configure(state="disabled")
+            except Exception:
+                pass
+        try:
+            self._update_bar.pack(fill="x", pady=(8, 0))
+            self._update_bar.set(0)
+            self._update_status_var.set("Downloading...")
+        except Exception:
+            pass
+
+        def work():
+            try:
+                sums = updater.fetch_sums(info)
+                if not sums:
+                    raise RuntimeError(
+                        "release has no SHA256SUMS.txt - download aborted")
+                tmpdir = tempfile.mkdtemp(prefix="kyro-update-")
+
+                def grab(kind):
+                    found = updater.asset_for(info, kind)
+                    if not found:
+                        raise RuntimeError("release has no %s asset" % kind)
+                    name, asset = found
+                    dest = os.path.join(tmpdir, name)
+                    sha = updater.download_asset(
+                        asset["url"], dest, cancel=self._update_cancel,
+                        progress_cb=lambda d, t: self._post(
+                            lambda d=d, t=t: self._update_progress(d, t)))
+                    expected = sums.get(name)
+                    if not expected:
+                        raise RuntimeError(
+                            "no checksum for %s in SHA256SUMS.txt - aborted" % name)
+                    if sha.lower() != expected.lower():
+                        raise RuntimeError(
+                            "checksum mismatch for %s - download aborted" % name)
+                    return dest
+
+                dest = grab(mode)
+                self._post(lambda: self._apply_update(mode, dest))
+            except InterruptedError:
+                self._post(lambda: self._update_failed("download cancelled"))
+            except Exception as e:
+                self._post(lambda e=e: self._update_failed(str(e)))
+
+        threading.Thread(target=work, daemon=True,
+                         name="kyro-update-download").start()
+
+    def _update_progress(self, done, total):
+        try:
+            if self._update_dialog is None:
+                return
+            if total:
+                self._update_bar.set(done / total)
+            text = "Downloading... %.1f MB" % (done / 1e6)
+            if total:
+                text += " / %.1f MB" % (total / 1e6)
+            self._update_status_var.set(text)
+        except Exception:
+            pass
+
+    def _update_failed(self, msg):
+        if self._closed:
+            return
+        self._log("[update] failed: %s" % msg)
+        try:
+            if self._update_dialog is not None:
+                self._update_status_var.set("Update failed: %s" % msg)
+                self._update_bar.pack_forget()
+                for b in getattr(self, "_update_buttons", []):
+                    b.configure(state="normal")
+        except Exception:
+            pass
+
+    def _apply_update(self, mode, path):
+        win = getattr(self, "_update_dialog", None)
+        self._update_dialog = None
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
+        if mode == "setup":
+            self._log("[update] closing KYRO to launch the installer "
+                      "(silent upgrade)...")
+            self._quit()
+            updater.launch_setup_installer(path)
+        else:
+            targets = updater.portable_targets()
+            target = targets[updater.PORTABLE_EXE]
+            try:
+                updater.portable_replace({path: target}, os.getpid(), target)
+                self._log("[update] portable update staged - KYRO will restart")
+            except Exception as e:
+                self._log("[update] portable replace failed to stage: %s" % e)
+            self._quit()
 
     def _load_drive_usage(self):
         """Size the drives off the UI thread; a slow disk must not stall start."""
@@ -1798,6 +2133,7 @@ class App:
 
     def _quit(self):
         self._closed = True
+        self._update_cancel.set()
         for attr in ("_drain_job", "_head_job"):
             job = getattr(self, attr, None)
             if job:

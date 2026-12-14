@@ -1,8 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = [('bg_head.png', '.'), ('logo_halo.png', '.'), ('logo_66.png', '.'),
-         ('logo_96.png', '.'), ('kyro.ico', '.')]
+datas = [('bg_head.png', '.'), ('logo_260.png', '.'), ('splash_bg.png', '.'),
+         ('logo_66.png', '.'), ('logo_96.png', '.'), ('kyro.ico', '.')]
 datas += collect_data_files('customtkinter')
 
 
@@ -12,13 +12,13 @@ a = Analysis(
     binaries=[],
     datas=datas,
     hiddenimports=['kyro_ui', 'kyro_cleaner', 'kyro_memory', 'kyro_settings',
-                   'kyro_tray'],
+                   'kyro_tray', 'kyro_updater'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=['PIL', 'pystray', 'numpy', 'yaml', 'setuptools', 'pkg_resources',
-              'pip', 'unittest', 'doctest', 'pydoc', 'sqlite3', 'email',
-              'http', 'xml', 'xmlrpc', 'test'],
+              'pip', 'unittest', 'doctest', 'pydoc', 'sqlite3',
+              'xml', 'xmlrpc', 'test'],
     noarchive=False,
     optimize=2,
 )
