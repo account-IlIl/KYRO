@@ -1,79 +1,167 @@
-# KYRO — Open source and free, memory and system cleaner.
+<p align="center">
+  <img src="kyro-cleaner/src/assets/app/logo.png" alt="KYRO logo — silver K emblem" width="256">
+</p>
 
-<img width="1140" height="880" alt="screenshot" src="https://github.com/user-attachments/assets/27a82ff2-91cb-4563-a593-c7868e1268fc" />
+# KYRO — local Windows temp, cache, memory and disk cleaner
 
-  CLEANER
-  * SCAN measures every category. Scanning is read-only.
-  * Tick the categories to remove, then press CLEAN SELECTED.
-  * A confirmation lists exactly what will be deleted and the estimated
-    size before anything is removed.
-  * Files in use are skipped, not forced.
-  * Launches as a normal user - no UAC prompt. RUN AS ADMIN on the
-    CLEANER action bar relaunches it elevated; the admin-only categories
-    (Windows Update cache, Prefetch) unlock then.
+KYRO measures a fixed set of temp and cache locations, shows what each one
+is holding, and deletes only the categories you tick. It also trims memory,
+finds the largest files and folders on a drive, and runs the Windows disk
+optimize pass. No account, no license check, no ads — and no network calls
+except the optional update check.
 
-  MEMORY
-  * Live RAM readout: total, in use and free, refreshed every 2.5 seconds
-    while the tab is open.
-  * FREE MEMORY trims every process working set, purges the standby list
-    and flushes the system file cache.
-  * Standby purge and file-cache flush need admin. Without it those two
-    steps are skipped and the result says so; press RUN AS ADMIN on the
-    CLEANER action bar to unlock them. Protected processes cannot be
-    opened and are skipped.
+> **Honest scope:** KYRO only ever touches a fixed list of well-known
+> temp/cache roots — never your documents, Desktop, Downloads, Program
+> Files, system files, or the registry. Deletion is permanent (there is no
+> undo), so SCAN first and review the ticks before you clean.
 
-  SETTINGS
-  * START WITH WINDOWS (admin mode) registers a Task Scheduler ONLOGON
-    task that runs KYRO with highest privileges about 20 seconds after
-    sign-in. No UAC prompt. Runs on battery too, with no time limit, so it
-    can stay open. If Task Scheduler is unavailable, KYRO falls back to an
-    HKCU Run entry (Windows then shows a UAC prompt at sign-in). On by
-    default at first launch in admin mode.
-  * CLOSE TO TRAY keeps KYRO in the notification area when the window is
-    closed. Exit from the tray menu to stop the app. On by default at first
-    launch.
-  * DISK picks a drive.
-      SCAN DISK  sizes the cleaner roots on that drive, then lists the
-                 largest files and folders. Click a row to open it in
-                 Explorer. The large-file walk is capped at 25 seconds.
-      OPTIMIZE   runs the Windows defrag pass for the drive's media type
-                 (defrag on a hard disk, retrim on an SSD). Internal fixed
-                 drives only, admin required. STOP cancels it.
-  * Settings and history are stored in:
-      %APPDATA%\kyro\cleaner.json
+## Screenshots
 
-  LOG
-  * Timestamped cleanup, disk-scan and optimization entries.
-  * CLEAR LOG empties the list. OPEN SETTINGS FOLDER shows the JSON file.
+| Cleaner | Memory |
+|:---:|:---:|
+| ![KYRO cleaner tab with cache categories](kyro-cleaner/docs/screenshot.png) | ![KYRO memory tab with RAM readout](kyro-cleaner/docs/memory.png) |
 
-Categories
-  Temp files             Windows and app temp files.
-  Browser cache          Chrome, Edge, Brave, Firefox, Opera and Vivaldi
-                         cached web files - NOT history, logins or
-                         passwords. Close browsers first.
-  Windows web cache      The system INetCache.
-  Thumbnail & icon cache Explorer databases; Windows rebuilds them.
-  GPU shader cache       DirectX / NVIDIA / AMD / Intel shader caches;
-                         games rebuild them.
-  App caches             Discord, Slack, Teams and the Epic launcher.
-  Crash & error dumps    CrashDumps and Windows Error Reporting files.
-  Windows Update cache   Downloaded update files. Needs admin.
-  Prefetch data          Launch-prediction data. Needs admin.
-  Recycle Bin            Permanently empties the bin.
+## How it works
 
+```
+  fixed cache roots (hard-coded list)              this machine
+  ───────────────────────────────────              ─────────────────────────
+  Temp · browser caches · INetCache ─┐
+  thumbnails · GPU shaders · app     ─┤   ┌─ SCAN (read-only) ─ sizes per category ─┐
+  caches · dumps · Update cache ·    ─┼─► │                                           ├─► tick + confirm ─► delete
+  Prefetch · Recycle Bin             ─┘   └─ every delete checked INSIDE its roots ──┘    (files in use are
+                                                                                            skipped and named)
+  Memory tab: EmptyWorkingSet trim + standby purge + file-cache flush (admin steps fail soft)
+  Disk tools: largest files/folders walk (25 s cap) + defrag /O on fixed drives only
+```
 
-Safety
-  * Every delete is checked against a fixed list of known cache roots
-    before it runs. There is no "enter a path" box.
-  * Deleting is permanent; there is no undo. Keep your own backups.
-  * The cleaner never touches documents, Desktop, Downloads, Program
-    Files, Windows system files, or the registry.
-    
-## Disclaimer - Antivirus false positives
+Scanning is read-only. Before anything is deleted, every path is checked
+to be inside its category's known roots, files in use are skipped rather
+than forced, and if a ticked browser is still running KYRO asks before
+force-quitting it and cleaning its cache. Skipped files held by an app are
+reported by name (via the Windows Restart Manager) so you know what to
+close and clean again.
 
-KYRO PC Cleaner is an unsigned PyInstaller one-file build. It launches as a
-normal user and elevates only when you press RUN AS ADMIN. That combination -
-unsigned binary, self-extracting bootloader, zero download reputation - trips
-heuristic engines even when the code is clean.
-The engines are not finding a payload; they are scoring the shape of the file.
-You can verify the source yourself.
+## Quick start
+
+### Installer / portable exe (Windows, recommended)
+
+Download **`KYRO-Setup.exe`** (installer) or **`KYRO-Cleaner.exe`**
+(portable, run anywhere) from the
+[latest GitHub Release](https://github.com/account-IlIl/KYRO/releases) —
+no Python needed. The installer is per-user by default (no UAC) and
+registers KYRO in Settings → Apps with Start Menu shortcuts; the wizard can
+elevate to an all-users Program Files install. The portable exe is a single
+file: run it from wherever you dropped it.
+
+The build is not code-signed, so SmartScreen may warn on first launch:
+*More info → Run anyway*. Your settings and history live in
+`%APPDATA%\kyro\cleaner.json` regardless of install method, and uninstalling
+leaves that folder intact.
+
+No install? Everything also works from source:
+
+```powershell
+cd kyro-cleaner/src/assets/app
+python kyro.py            # or double-click run.bat
+```
+
+KYRO launches as a normal user with no UAC prompt. **RUN AS ADMIN** on the
+CLEANER tab relaunches it elevated and unlocks the admin-only categories
+(Windows Update cache, Prefetch, standby purge, file-cache flush, disk
+optimize, start-with-Windows).
+
+## Features
+
+| Area | What it does |
+|---|---|
+| **CLEANER** | SCAN measures every category read-only. Tick categories, press CLEAN SELECTED, confirm the list and estimated size, and KYRO deletes — then rescans. Categories: temp files; browser cache (Chrome, Edge, Brave, Firefox, Opera, Vivaldi — cache files only, not history/logins/passwords); Windows web cache (INetCache); thumbnail & icon cache; GPU shader cache (DirectX/NVIDIA/AMD/Intel); app caches (Discord, Slack, Teams, Epic); crash & error dumps; Windows Update cache (admin); Prefetch (admin); Recycle Bin. |
+| **MEMORY** | Live RAM readout (total / in use / free) refreshed every 2.5 s while the tab is open. FREE MEMORY trims every process working set (`EmptyWorkingSet`) and, with admin, purges the standby list and flushes the system file cache. Steps needing admin are reported as skipped; protected processes are skipped, not errors. |
+| **SETTINGS** | START WITH WINDOWS registers an elevated Task Scheduler logon task (~20 s after sign-in, no UAC prompt, battery-safe, no time limit; HKCU Run fallback if the scheduler is unavailable). CLOSE TO TRAY keeps KYRO in the notification area. CHECK FOR UPDATES (below). DISK picks a drive: SCAN DISK sizes the cleaner roots there and lists the largest files and folders (click a row to open it in Explorer); OPTIMIZE runs the Windows defrag `/O` pass for the drive's media type (admin, fixed drives only, STOP cancels). |
+| **LOG** | Timestamped cleanup, disk-scan, optimization and update entries. CLEAR LOG empties the list; OPEN SETTINGS FOLDER shows the JSON file. |
+
+### Updates
+
+With **CHECK FOR UPDATES** on (default), KYRO checks GitHub Releases on
+launch — ETag-revalidated, so an unchanged release costs one cheap
+conditional request — and offers newer versions with a consent dialog.
+Downloads are verified against the release `SHA256SUMS.txt` before anything
+is installed: installed builds upgrade silently in place via the setup
+installer, portable builds are replaced and relaunched. You can skip a
+version or turn checks off in Settings; `KYRO_NO_UPDATE_CHECK=1` disables
+the launch check entirely. Update failures only ever log — they never block
+startup.
+
+## Privacy
+
+- Cleaning and scanning are entirely local. Nothing is uploaded.
+- The only network call anywhere is the optional update check/download to
+  GitHub Releases (plus the Discord link in the footer, which only opens
+  when clicked).
+- Settings and history stay in `%APPDATA%\kyro\cleaner.json`; update state
+  in `update_state.json` next to it.
+- No input hooks, no background services, no scheduled tasks beyond the
+  optional start-with-Windows entry described above.
+
+## Safety
+
+- Every delete is checked against the fixed cache roots before it runs —
+  there is no "enter a path" box, so KYRO can't be pointed at your files.
+- Deletion is permanent and the confirmation dialog is the only gate. Keep
+  your own backups.
+- Files in use are skipped, not forced. Browsers are only force-quit with
+  your explicit say-so, and apps holding skipped files are named in a popup
+  and in the LOG.
+- Disk optimize refuses anything that isn't a local fixed drive, and admin
+  steps fail soft with a clear "needs admin" message instead of half
+  succeeding.
+
+## GUI
+
+Four tabs — **CLEANER**, **MEMORY**, **SETTINGS**, **LOG** — in a dark
+CTheme-style shell (Segoe UI prose, Consolas numbers, baked header art).
+A first-run welcome dialog sets the two background defaults (start with
+Windows, close to tray); both can be changed later in SETTINGS. Closing the
+window hides KYRO to the **system tray** by default — right-click the tray
+icon to open KYRO or exit for real. Nothing scans until you press SCAN.
+
+## Development
+
+```powershell
+cd kyro-cleaner/src/assets/app
+pip install -r requirements.txt   # customtkinter; Python 3.10+
+python -m py_compile kyro.py kyro_ui.py kyro_cleaner.py kyro_memory.py kyro_settings.py kyro_tray.py kyro_updater.py
+build_exe.bat        # portable dist\KYRO Cleaner.exe (PyInstaller)
+build_installer.bat  # portable exe + dist\installer\KYRO-Setup.exe (Inno Setup 6)
+```
+
+The app is CustomTkinter + stdlib ctypes (memory trim, tray, Recycle Bin,
+Restart Manager). Pillow is only used on the build machine by
+`make_assets.py` to bake the runtime PNGs and icon; it never ships in the
+exe. See `kyro-cleaner/DEVELOPER-HANDOFF.md` for architecture, safety
+rules and build notes.
+
+## Layout
+
+```
+README.md  LICENSE                 <- repo root (this file)
+kyro-cleaner/                       <- the app + download site
+  src/assets/app/                   <- the desktop app (real product)
+    kyro.py                         entry point: dependency check -> UI
+    kyro_ui.py                      CustomTkinter shell: tabs, cleaner, memory, disk tools, log
+    kyro_cleaner.py                 cleaner backend, large-file scan, defrag helpers
+    kyro_memory.py                  memory trimmer: working sets, standby, file cache
+    kyro_settings.py                JSON config, startup registry, drive list
+    kyro_updater.py                 GitHub Releases self-update
+    kyro_tray.py                    notification-area icon (ctypes)
+    kyro.spec                       PyInstaller one-file build (portable exe)
+    kyro.iss                        Inno Setup installer script
+    build_exe.bat                   portable exe build
+    build_installer.bat             portable exe + installer build
+    make_assets.py                  bakes runtime PNGs + icon (dev only, Pillow)
+  src/App.tsx                       download site
+  docs/                             screenshots
+  DEVELOPER-HANDOFF.md              developer notes
+```
+
+MIT licensed. Free and open source — no account, no license server, no paid tier.
