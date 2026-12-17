@@ -6,7 +6,7 @@ Run this after editing bg.jpg or logo.png.
 import math
 import os
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -102,6 +102,57 @@ def plain(name, size):
         os.path.join(HERE, name), optimize=True)
 
 
+def orbital():
+    """Brushed-graphite backdrop with sweeping silver arcs (build only)."""
+    import random
+
+    rng = random.Random(7)
+    W, H = 2200, 1500
+    img = Image.new("RGBA", (W, H), (11, 11, 14, 255))
+    d = ImageDraw.Draw(img)
+    top_rgb, bot_rgb = (10, 10, 13), (17, 17, 21)
+    for y in range(H):
+        t = y / (H - 1)
+        c = tuple(int(top_rgb[i] + (bot_rgb[i] - top_rgb[i]) * t) for i in range(3))
+        d.line([(0, y), (W, y)], fill=c + (255,))
+    for _ in range(2600):
+        y = rng.randrange(H)
+        x = rng.randrange(W)
+        ln = rng.randrange(20, 180)
+        light = rng.random() < 0.5
+        a = rng.randrange(3, 11)
+        col = (255, 255, 255, a) if light else (0, 0, 0, a)
+        d.line([(x, y), (min(W, x + ln), y)], fill=col, width=1)
+
+    arcs = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ad = ImageDraw.Draw(arcs)
+    silver = (205, 208, 215)
+    for box, width, alpha in (
+            ((150, -520, 2450, 880), 7, 225),
+            ((260, -440, 2350, 800), 16, 95),
+            ((-250, 520, 2150, 1720), 7, 190),
+            ((-150, 620, 2250, 1820), 24, 70),
+            ((500, -300, 2100, 640), 3, 140)):
+        ad.ellipse(box, outline=silver + (alpha,), width=width)
+    arcs = arcs.rotate(18, resample=Image.Resampling.BICUBIC,
+                       center=(W * 0.62, H * 0.45))
+    arcs = arcs.filter(ImageFilter.GaussianBlur(1.2))
+    img.alpha_composite(arcs)
+
+    # dim so highlights sit behind readable labels
+    dark = Image.new("RGBA", (W, H), (0, 0, 0, 38))
+    img.alpha_composite(dark)
+    img.convert("RGB").save(os.path.join(HERE, "bg_orbital_source.png"),
+                            optimize=True)
+    for name, size, centering in (
+            ("bg_orbital_wide.png", (2200, 1350), (0.62, 0.58)),
+            ("bg_orbital_tall.png", (1250, 1500), (0.72, 0.58)),
+            ("bg_orbital_sq.png", (1500, 1500), (0.58, 0.62))):
+        ImageOps.fit(img, size, Image.Resampling.LANCZOS,
+                     centering=centering).convert("RGB").save(
+            os.path.join(HERE, name), optimize=True)
+
+
 def icon():
     """Multi-size kyro.ico for the window, tray, exe and installer."""
     src = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
@@ -171,4 +222,5 @@ if __name__ == "__main__":
     plain("logo_32.png", (32, 32))
     icon()
     nav_icons()
+    orbital()
     print("assets written to", HERE)

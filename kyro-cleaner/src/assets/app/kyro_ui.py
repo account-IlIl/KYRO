@@ -218,6 +218,33 @@ def cover(img, w, h):
     return img if factor == 1 else img.subsample(factor)
 
 
+COL_KEY = "#ff00ff"
+WS_KEY = "#010203"  # near-black colorkey for workspace containers (invisible blends)
+
+
+def _colorkey_widget(widget, key=COL_KEY):
+    """Layered-window colorkey: exact `key` pixels become transparent."""
+    try:
+        widget.update_idletasks()
+        u32 = ctypes.windll.user32
+        u32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                          ctypes.c_ssize_t]
+        u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        u32.SetLayeredWindowAttributes.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_uint32]
+        r = int(key[1:3], 16)
+        g = int(key[3:5], 16)
+        b = int(key[5:7], 16)
+        hwnd = widget.winfo_id()
+        style = u32.GetWindowLongPtrW(hwnd, -20)
+        u32.SetWindowLongPtrW(hwnd, -20, style | 0x80000)
+        u32.SetLayeredWindowAttributes(hwnd, r | (g << 8) | (b << 16), 0, 1)
+    except Exception:
+        pass
+
+
 # --------------------------------------------------------------------------
 # Small widgets
 # --------------------------------------------------------------------------
@@ -305,22 +332,8 @@ class Splash:
         try:
             self.win.update()
             self.win.wm_attributes("-transparentcolor", key)
-            u32 = ctypes.windll.user32
-            u32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int,
-                                              ctypes.c_ssize_t]
-            u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-            u32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
-            u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-            u32.SetLayeredWindowAttributes.argtypes = [
-                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte,
-                ctypes.c_uint32]
-            r, g, b = 255, 0, 255
-            colorkey = r | (g << 8) | (b << 16)
             for widget in (self.win, self.c):
-                hwnd = widget.winfo_id()
-                style = u32.GetWindowLongPtrW(hwnd, -20)
-                u32.SetWindowLongPtrW(hwnd, -20, style | 0x80000)
-                u32.SetLayeredWindowAttributes(hwnd, colorkey, 0, 1)
+                _colorkey_widget(widget)
         except Exception:
             pass
 
@@ -510,6 +523,7 @@ class App:
         self._mem_job = None
         self._update_dialog = None
         self._update_cancel = threading.Event()
+        self._pending_key = []
         self._update_latest = ""
         self._update_checked_at = ""
 
@@ -553,6 +567,7 @@ class App:
         self.root.after(1500, self._self_clean)
         self.root.after(200, self._load_drive_usage)
         self.root.after(2500, self._check_updates_async)
+        self.root.after(2600, self._apply_keying_all)
         self._drain()
         self._log("session started")
 
@@ -641,6 +656,17 @@ class App:
                                     corner_radius=0)
         self.content.pack(side="left", fill="both", expand=True)
 
+        self._bg_job = None
+        self._bg_bucket = ""
+        self._bg_size = None
+        self._page_scrollers = {}
+        self._active_scroller = None
+        self.bg_canvas = tk.Canvas(self.content, bg=theme.BG,
+                                   highlightthickness=0, bd=0)
+        self.bg_canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        self.bg_canvas.bind("<Configure>", self._on_bg_resize)
+        self.bg_canvas.bind("<MouseWheel>", self._bg_wheel)
+
         ctk.CTkFrame(self.root, height=1, fg_color=LINE, corner_radius=0).pack(
             side="bottom", fill="x")
         foot = ctk.CTkFrame(self.root, height=30, fg_color=SURFACE_ALT,
@@ -663,6 +689,7 @@ class App:
 
     def _switch_tab(self, key):
         self._tab = key
+        self._active_scroller = self._page_scrollers.get(key)
         if self._mem_job:
             try:
                 self.root.after_cancel(self._mem_job)
@@ -702,9 +729,9 @@ class App:
             pass
 
     def _page_head(self, page, title, desc):
-        ctk.CTkLabel(page, text=title, font=_f(22, True),
+        ctk.CTkLabel(page, text=title, font=_f(22, True), fg_color=INK,
                      text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(page, text=desc, font=_f(11),
+        ctk.CTkLabel(page, text=desc, font=_f(11), fg_color=INK,
                      text_color=MUTED).pack(anchor="w", pady=(2, 0))
 
     def _button(self, master, text, cmd, primary=False, width=0, height=38):
@@ -716,7 +743,7 @@ class App:
             kw.update(fg_color=WHITE, hover_color="#E4E4E7", text_color=INK,
                       border_width=0)
         else:
-            kw.update(fg_color="transparent", hover_color=RAISED,
+            kw.update(fg_color=SURFACE, hover_color=RAISED,
                       text_color=TEXT, border_width=1,
                       border_color=BORDER_STRONG)
         return ctk.CTkButton(master, **kw)
@@ -724,6 +751,104 @@ class App:
     def _card(self, master, **kw):
         return ctk.CTkFrame(master, fg_color=SURFACE, border_width=1,
                             border_color=LINE, corner_radius=12, **kw)
+
+    # ---------------------------------------------------------- orbital layer
+    def _keyed(self, widget):
+        """Paint a container in the colorkey color and make it transparent
+        over the backdrop canvas (Windows only, silent fallback)."""
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            if isinstance(widget, tk.Canvas):
+                widget.configure(bg=WS_KEY)
+            else:
+                widget.configure(fg_color=WS_KEY)
+        except Exception:
+            pass
+        _colorkey_widget(widget, WS_KEY)
+
+    def _defer_key(self, widget):
+        """Record a container to colorkey once the window is mapped."""
+        self._pending_key.append(widget)
+
+    def _apply_keying_all(self):
+        if self._closed:
+            return
+        for wdg in list(getattr(self, "_pending_key", [])):
+            try:
+                if hasattr(wdg, "_parent_canvas"):
+                    self._keyed_scroll(wdg)
+                else:
+                    self._keyed(wdg)
+            except Exception:
+                pass
+        self._pending_key = []
+        for page in list(getattr(self, "pages", {}).values()):
+            try:
+                self._keyed(page)
+            except Exception:
+                pass
+
+    def _keyed_scroll(self, scroll):
+        self._keyed(scroll)
+        for attr in ("_parent_canvas", "_scrollable_frame", "_parent_frame"):
+            inner = getattr(scroll, attr, None)
+            if inner is not None:
+                self._keyed(inner)
+        canvas = getattr(scroll, "_parent_canvas", None)
+        if canvas is not None:
+            try:
+                for child in canvas.winfo_children():
+                    self._keyed(child)
+            except Exception:
+                pass
+        return getattr(scroll, "_parent_canvas", scroll)
+
+    def _on_bg_resize(self, event):
+        if event.widget is not self.bg_canvas or event.width < 80:
+            return
+        if self._bg_job:
+            try:
+                self.root.after_cancel(self._bg_job)
+            except Exception:
+                pass
+        w, h = event.width, event.height
+        self._bg_job = self.root.after(150, lambda: self._apply_bg(w, h))
+
+    def _apply_bg(self, w, h):
+        self._bg_job = None
+        if self._closed or w < 80 or h < 80:
+            return
+        aspect = w / h
+        bucket = "wide" if aspect > 1.25 else "tall" if aspect < 0.85 else "sq"
+        if (bucket == self._bg_bucket and self._bg_size
+                and abs(w - self._bg_size[0]) < 25
+                and abs(h - self._bg_size[1]) < 25):
+            return
+        img = cover(photo("bg_orbital_%s.png" % bucket), w, h)
+        if img is None:
+            return
+        try:
+            self.bg_canvas.delete("bg")
+            self.bg_canvas.create_image(w // 2, h // 2, image=img,
+                                        anchor="center", tags="bg")
+            self._bg_photo = img  # keep referenced or Tk blanks the item
+            self._bg_bucket = bucket
+            self._bg_size = (w, h)
+        except Exception:
+            pass
+
+    def _bg_wheel(self, event):
+        sc = getattr(self, "_active_scroller", None)
+        if sc is None:
+            return
+        n = int(event.delta / 120)
+        if n == 0:
+            n = 1 if event.delta > 0 else -1
+        try:
+            sc.yview_scroll(-n, "units")
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- cleaner
     def _build_cleaner(self):
@@ -783,7 +908,9 @@ class App:
             lbl.pack(side="left", padx=(0, 16))
             self.break_labels[name] = lbl
 
-        card = self._card(scroll)
+        card = ctk.CTkFrame(scroll, fg_color=theme.DENSE_SURFACE,
+                            border_width=1, border_color=LINE,
+                            corner_radius=12)
         card.pack(fill="both", expand=True, pady=(12, 0))
         head = ctk.CTkFrame(card, fg_color="transparent")
         head.pack(fill="x", padx=16, pady=(12, 0))
@@ -824,12 +951,13 @@ class App:
             Tooltip(cb, cat.desc)
 
         self.clean_status = ctk.CTkLabel(body, text="press SCAN to measure", font=TINY,
+                                         fg_color=INK,
                                          text_color=MUTED, anchor="w")
         self.clean_status.pack(fill="x", pady=(8, 0))
 
         bar = ctk.CTkFrame(body, fg_color="transparent")
         bar.pack(fill="x", pady=(8, 0))
-        self.clean_selinfo = ctk.CTkLabel(bar, text="", font=SMALL,
+        self.clean_selinfo = ctk.CTkLabel(bar, text="", font=SMALL, fg_color=INK,
                                           text_color=MUTED, anchor="w")
         self.clean_selinfo.pack(side="left")
         self.clean_btn = self._button(bar, "Clean selected", self._clean_run,
@@ -847,6 +975,10 @@ class App:
         self.clean_btn.configure(state="disabled")
         self._scanned = False
         self._update_selinfo()
+        self._defer_key(body)
+        self._defer_key(bar)
+        self._page_scrollers["clean"] = getattr(scroll, "_parent_canvas", scroll)
+        self._defer_key(scroll)
 
     def _breakdown_groups(self):
         rest = [c.key for c in self.clean_cats
@@ -888,7 +1020,11 @@ class App:
             lbl = self.break_labels.get(name)
             if lbl is not None:
                 try:
-                    lbl.configure(text="● %s  %s" % (name, cleaner.human(b)))
+                    if total > 0:
+                        lbl.configure(text="\u25cf %s (%.1f%%)" % (
+                            name, 100.0 * b / total))
+                    else:
+                        lbl.configure(text="\u25cf %s  %s" % (name, cleaner.human(b)))
                 except Exception:
                     pass
 
@@ -1144,6 +1280,10 @@ class App:
         self.mem_status.pack(side="left")
 
         self._mem_refresh()
+        self._defer_key(body)
+        self._defer_key(bar)
+        self._page_scrollers["memory"] = getattr(scroll, "_parent_canvas", scroll)
+        self._defer_key(scroll)
 
     def _draw_gauge(self, pct_text, fraction):
         if getattr(self, "gauge", None) is None:
@@ -1328,6 +1468,9 @@ class App:
         self.settings_state.pack(fill="x", pady=(6, 0))
 
         self._refresh_settings_ui()
+        self._defer_key(body)
+        self._page_scrollers["settings"] = getattr(scroll, "_parent_canvas", scroll)
+        self._defer_key(scroll)
 
     def _build_disk(self):
         page = ctk.CTkFrame(self.content, fg_color="transparent", corner_radius=0)
@@ -1396,6 +1539,9 @@ class App:
         self.big_note.pack(fill="x", padx=16, pady=(4, 12))
 
         self._refresh_disk_ui()
+        self._defer_key(body)
+        self._page_scrollers["disk"] = getattr(scroll, "_parent_canvas", scroll)
+        self._defer_key(scroll)
 
     def _section_label(self, parent, text):
         wrap = ctk.CTkFrame(parent, fg_color="transparent")
@@ -2174,6 +2320,9 @@ class App:
         for line in self.cfg.get("history") or []:
             self._append_log(line)
         self._set_log_view("timeline")
+        self._defer_key(body)
+        self._page_scrollers["log"] = getattr(self.log_timeline, "_parent_canvas", self.log_timeline)
+        self._defer_key(self.log_timeline)
 
     def _set_log_view(self, mode):
         self._log_view = mode
@@ -2215,8 +2364,10 @@ class App:
         else:
             date, timestr, msg = "", "", line
         if date and date != getattr(self, "_log_last_date", None):
-            ctk.CTkLabel(tl, text=date, font=_f(10, True), text_color=TEXT,
-                         anchor="w").pack(fill="x", padx=8, pady=(10, 4))
+            heading = ctk.CTkLabel(tl, text=date, font=_f(10, True),
+                                   text_color=TEXT, anchor="w",
+                                   fg_color=theme.DENSE_SURFACE)
+            heading.pack(fill="x", padx=8, pady=(10, 4))
             self._log_last_date = date
         low = msg.lower()
         if "freed" in low or "completed" in low or "purged" in low or "flushed" in low:
@@ -2225,14 +2376,17 @@ class App:
             color = theme.WARNING
         else:
             color = MUTED
-        row = ctk.CTkFrame(tl, fg_color="transparent")
+        row = ctk.CTkFrame(tl, fg_color=theme.DENSE_SURFACE)
         row.pack(fill="x", padx=8, pady=1)
-        ctk.CTkLabel(row, text="●", font=_f(9), text_color=color).pack(
+        ctk.CTkLabel(row, text="●", font=_f(9), text_color=color,
+                     fg_color=theme.DENSE_SURFACE).pack(
             side="left", padx=(2, 8))
         ctk.CTkLabel(row, text=timestr, font=TINY, text_color=MUTED,
-                     anchor="w", width=74).pack(side="left")
+                     anchor="w", width=74,
+                     fg_color=theme.DENSE_SURFACE).pack(side="left")
         ctk.CTkLabel(row, text=msg, font=SMALL, text_color=SOFT, anchor="w",
-                     justify="left", wraplength=600).pack(
+                     justify="left", wraplength=600,
+                     fg_color=theme.DENSE_SURFACE).pack(
             side="left", fill="x", expand=True)
         self._log_rows.append(row)
         while len(self._log_rows) > LOG_TIMELINE_ROWS:
@@ -2439,6 +2593,12 @@ class App:
     def _quit(self):
         self._closed = True
         self._update_cancel.set()
+        if getattr(self, "_bg_job", None):
+            try:
+                self.root.after_cancel(self._bg_job)
+            except Exception:
+                pass
+            self._bg_job = None
         for attr in ("_drain_job", "_head_job"):
             job = getattr(self, attr, None)
             if job:

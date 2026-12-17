@@ -15,3 +15,9 @@ ACCENT_TEXT = "#09090B"
 SUCCESS = "#86C9A2"
 WARNING = "#E8C17A"
 ERROR = "#F28B8B"
+
+# Orbital material tokens (backdrop fallback + dense list surface)
+BACKDROP_FALLBACK = BG
+MATERIAL_SURFACE = "#151518"
+MATERIAL_HIGHLIGHT = "#222225"
+DENSE_SURFACE = "#111114"
