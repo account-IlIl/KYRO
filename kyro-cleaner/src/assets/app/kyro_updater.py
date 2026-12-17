@@ -137,7 +137,7 @@ def _info_from_dict(d):
 def asset_for(info, kind):
     """(name, asset) for kind 'setup' or 'portable', or None.
 
-    Exact names win; versioned setup names (KYRO-Setup-1.1.0.exe) and the
+    Exact names win; versioned setup names (KYRO-Setup-1.2.0.exe) and the
     spaced portable name (KYRO Cleaner.exe) also match.
     """
     if kind == "setup":
