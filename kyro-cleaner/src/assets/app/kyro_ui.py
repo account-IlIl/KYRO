@@ -1,7 +1,7 @@
-"""KYRO - CTheme shell for CustomTkinter.
+"""KYRO - Obsidian shell for CustomTkinter.
 
-Palette, fonts, backdrop, grid, cards and tab strip follow
-E:\\Laced_Projects\\CTheme (Ink/Surface/Line/Text/Muted, Segoe UI + Consolas).
+Tokens live in kyro_theme.py. Backend modules stay untouched; this file
+only builds widgets over them.
 """
 import ctypes
 import os
@@ -12,10 +12,14 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import warnings
 import webbrowser
 from datetime import datetime
 
 import customtkinter as ctk
+import tkinter.font as tkfont
+
+warnings.filterwarnings("ignore", message=".*Given image is not CTkImage.*")
 
 try:
     import kyro_tray
@@ -25,37 +29,57 @@ except Exception:  # tray is optional
 import kyro_cleaner as cleaner
 import kyro_memory as memory
 import kyro_settings as settings
+import kyro_theme as theme
 import kyro_updater as updater
 
 TRAY_OK = bool(kyro_tray and kyro_tray.available())
 
-W, H = 1140, 880
-MIN_W, MIN_H = 1000, 820
+W, H = 1140, 910
+MIN_W, MIN_H = 960, 680
 VERSION = "1.1.0"
 
 LOG_LINES = 400          # widget keeps the last N lines, not the whole day
+LOG_TIMELINE_ROWS = 120  # timeline shows the newest N entries, rest in Raw
 BIG_SCAN_SECONDS = 25    # large-file walk is time-boxed; disk stays responsive
 
-# CTheme palette
-INK = "#060608"
-SURFACE = "#0f0f12"
-SURFACE_ALT = "#16161a"
-RAISED = "#1c1c21"
-LINE = "#484852"
-TEXT = "#f6f6f8"
-MUTED = "#9898a4"
-SOFT = "#cdcdd4"
-GOOD = "#e6e6ec"
-BAD = "#d4d4dc"
-WHITE = "#ffffff"
-ENTRY_BG = "#0a0a0d"
+# Obsidian palette (legacy names kept so existing widgets recolor in place)
+INK = theme.BG
+SURFACE = theme.SURFACE
+SURFACE_ALT = theme.SIDEBAR
+RAISED = theme.HOVER
+LINE = theme.BORDER
+BORDER_STRONG = theme.BORDER_STRONG
+TEXT = theme.TEXT
+MUTED = theme.MUTED
+SECONDARY = theme.SECONDARY
+SOFT = theme.SECONDARY
+GOOD = theme.SUCCESS
+BAD = theme.ERROR
+WHITE = theme.ACCENT
+ENTRY_BG = theme.SIDEBAR
 
 # One scale for every font and the fixed heights that hold text.
 UI_SCALE = 1.15
 
+_PROSE_FAM = None
+
+
+def _prose_fam():
+    global _PROSE_FAM
+    if _PROSE_FAM is not None:
+        return _PROSE_FAM
+    _PROSE_FAM = "Segoe UI"
+    try:
+        root = tk._default_root
+        if root is not None and "Inter" in tkfont.families(root):
+            _PROSE_FAM = "Inter"
+    except Exception:
+        pass
+    return _PROSE_FAM
+
 
 def _f(size, bold=False, mono=False):
-    fam = "Consolas" if mono else "Segoe UI"
+    fam = "Consolas" if mono else _prose_fam()
     px_size = max(8, int(round(size * UI_SCALE)))
     return (fam, px_size, "bold") if bold else (fam, px_size)
 
@@ -512,13 +536,12 @@ class App:
         self._build_chrome()
         self._build_cleaner()
         self._build_memory()
+        self._build_disk()
         self._build_settings()
         self._build_log()
         self._switch_tab("clean")
 
         root.protocol("WM_DELETE_WINDOW", self._on_close)
-        root.bind("<Configure>", self._on_configure)
-        self.root.after(80, lambda: self._apply_head_art(self.root.winfo_width()))
         self.root.after(420, self._maybe_welcome)
         self.root.after(1200, self._startup_migrate)
         self.root.after(1500, self._self_clean)
@@ -529,135 +552,107 @@ class App:
 
     # ---------------------------------------------------------------- shell
     def _build_chrome(self):
-        head = ctk.CTkFrame(self.root, height=134, fg_color=INK, corner_radius=0)
+        head = ctk.CTkFrame(self.root, height=56, fg_color=SURFACE_ALT,
+                            corner_radius=0)
         head.pack(side="top", fill="x")
         head.pack_propagate(False)
-
-        # art + text live on one canvas: no opaque widget boxes over the photo
-        self.head_canvas = tk.Canvas(head, bg=INK, highlightthickness=0, bd=0)
-        self.head_canvas.place(x=0, y=0, relwidth=1, relheight=1)
-        try:
-            hs = float(ctk.ScalingTracker.get_widget_scaling(self.root))
-        except Exception:
-            hs = 1.0
-        px = lambda v: int(round(v * hs))
-        self.head_canvas.create_text(px(28), px(14), anchor="nw", text="KYRO",
-                                     fill=WHITE, font=_f(27, True, mono=True))
-        self.head_canvas.create_text(px(30), px(64), anchor="nw",
-                                     text="Free and completely open-source PC cleaner - by Synth",
-                                     fill=SOFT, font=_f(10))
-        self.crumb_id = self.head_canvas.create_text(
-            px(30), px(100), anchor="nw", text="ACTIVE VIEW   /   CLEANER",
-            fill=MUTED, font=_f(9, mono=True))
-
-        # brand mark replaces the old status card; status text floats left of it
-        self._px = px
-        self._brand_photo = photo("logo_96.png")
-        if self._brand_photo is not None:
-            self.brand_id = self.head_canvas.create_image(
-                0, 0, anchor="ne", image=self._brand_photo)
-        else:
-            self.brand_id = None
-        self.status_id = self.head_canvas.create_text(
-            0, 0, anchor="ne", text="READY", fill=TEXT,
-            font=_f(11, True, mono=True))
-        self.status_sub_id = self.head_canvas.create_text(
-            0, 0, anchor="ne", text="", fill=MUTED,
-            font=_f(9), width=px(360), justify="right")
-        self._place_brand(self.root.winfo_width() or W)
+        left = ctk.CTkFrame(head, fg_color="transparent")
+        left.pack(side="left", padx=16, pady=10)
+        mark = photo("logo_32.png")
+        if mark is not None:
+            tk.Label(left, image=mark, bg=SURFACE_ALT, bd=0).pack(side="left")
+        ctk.CTkLabel(left, text="KYRO", font=_f(13, True, mono=True),
+                     text_color=TEXT).pack(side="left", padx=(10, 0))
+        ctk.CTkLabel(left, text="/ System utility", font=_f(11),
+                     text_color=MUTED).pack(side="left", padx=(6, 0))
+        right = ctk.CTkFrame(head, fg_color="transparent")
+        right.pack(side="right", padx=16, pady=8)
+        self.status_lbl = ctk.CTkLabel(right, text="READY",
+                                       font=_f(11, True, mono=True),
+                                       text_color=TEXT, anchor="e")
+        self.status_lbl.pack(anchor="e")
+        self.status_sub_lbl = ctk.CTkLabel(right, text=self._idle_sub(),
+                                           font=_f(9), text_color=MUTED,
+                                           anchor="e")
+        self.status_sub_lbl.pack(anchor="e")
 
         ctk.CTkFrame(self.root, height=1, fg_color=LINE, corner_radius=0).pack(
             side="top", fill="x")
 
-        strip = ctk.CTkFrame(self.root, height=60, fg_color=SURFACE_ALT, corner_radius=0)
-        strip.pack(side="top", fill="x")
-        strip.pack_propagate(False)
-        for i, (key, label) in enumerate((("clean", "CLEANER"),
-                                          ("memory", "MEMORY"),
-                                          ("settings", "SETTINGS"),
-                                          ("log", "LOG"))):
-            holder = ctk.CTkFrame(strip, fg_color="transparent", width=136,
-                                  height=60, corner_radius=0)
-            holder.pack(side="left", padx=(10 if i == 0 else 6, 0))
-            holder.pack_propagate(False)
-            btn = ctk.CTkButton(holder, text=label, width=136, height=44,
+        body = ctk.CTkFrame(self.root, fg_color="transparent", corner_radius=0)
+        body.pack(side="top", fill="both", expand=True)
+
+        side = ctk.CTkFrame(body, width=200, fg_color=SURFACE_ALT,
+                            corner_radius=0)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        ctk.CTkFrame(body, width=1, fg_color=LINE, corner_radius=0).pack(
+            side="left", fill="y")
+        inner = ctk.CTkFrame(side, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=12, pady=14)
+        ctk.CTkLabel(inner, text="WORKSPACE", font=_f(9, True),
+                     text_color=MUTED, anchor="w").pack(fill="x", pady=(0, 8))
+
+        self._nav_icons = {}
+        for key, label in (("clean", "Cleaner"), ("memory", "Memory"),
+                           ("disk", "Disk"), ("log", "Log"),
+                           ("settings", "Settings")):
+            muted = photo("icon_%s.png" % key)
+            bright = photo("icon_%s_on.png" % key)
+            self._nav_icons[key] = (muted, bright)
+            kw = {}
+            if muted is not None:
+                kw.update(image=muted, compound="left")
+            btn = ctk.CTkButton(inner, text=label, anchor="w", height=40,
                                 corner_radius=8, fg_color="transparent",
-                                hover_color=RAISED, text_color=MUTED,
-                                font=_f(9, True),
-                                command=lambda k=key: self._switch_tab(k))
-            btn.pack(side="top", pady=(6, 0))
-            mark = ctk.CTkFrame(holder, height=2, fg_color=SURFACE_ALT,
-                                corner_radius=0)
-            mark.pack(side="bottom", fill="x", padx=8, pady=(0, 4))
+                                hover_color=RAISED, text_color=SECONDARY,
+                                font=_f(11, True),
+                                command=lambda k=key: self._switch_tab(k),
+                                **kw)
+            btn.pack(fill="x", pady=2)
             self.tab_btns[key] = btn
-            self.tab_markers[key] = mark
 
-        ctk.CTkFrame(self.root, height=1, fg_color=LINE, corner_radius=0).pack(
-            side="top", fill="x")
+        ctk.CTkFrame(inner, fg_color="transparent").pack(fill="both", expand=True)
 
-        # footer: one clickable support button
+        self.foot_link = self._button(inner, "SUPPORT", self._open_site,
+                                      height=36)
+        self.foot_link.pack(fill="x", pady=(0, 10))
+        self.admin_lbl = ctk.CTkLabel(
+            inner, text="Administrator" if self.admin else "Standard user",
+            font=SMALL, text_color=MUTED, anchor="w")
+        self.admin_lbl.pack(fill="x")
+        repo_lbl = ctk.CTkLabel(inner, text="Open source", font=SMALL,
+                                text_color=MUTED, anchor="w", cursor="hand2")
+        repo_lbl.pack(fill="x", pady=(2, 0))
+        repo_lbl.bind("<Button-1>", lambda _: self._open_repo())
+        repo_lbl.bind("<Enter>", lambda _: repo_lbl.configure(text_color=TEXT))
+        repo_lbl.bind("<Leave>", lambda _: repo_lbl.configure(text_color=MUTED))
+        ctk.CTkLabel(inner, text="Made by Synth", font=SMALL,
+                     text_color=MUTED, anchor="w").pack(fill="x", pady=(2, 0))
+
+        self.content = ctk.CTkFrame(body, fg_color="transparent",
+                                    corner_radius=0)
+        self.content.pack(side="left", fill="both", expand=True)
+
         ctk.CTkFrame(self.root, height=1, fg_color=LINE, corner_radius=0).pack(
             side="bottom", fill="x")
-        foot = ctk.CTkFrame(self.root, height=38, fg_color=SURFACE_ALT,
+        foot = ctk.CTkFrame(self.root, height=30, fg_color=SURFACE_ALT,
                             corner_radius=0)
         foot.pack(side="bottom", fill="x")
         foot.pack_propagate(False)
-        self.foot_link = self._button(foot, "SUPPORT", self._open_site,
-                                      width=110, height=30)
-        self.foot_link.pack(expand=True)
+        ctk.CTkLabel(foot, text="●", font=_f(9), text_color=GOOD).pack(
+            side="left", padx=(16, 6))
+        self.foot_status = ctk.CTkLabel(foot, text="System ready", font=SMALL,
+                                        text_color=MUTED, anchor="w")
+        self.foot_status.pack(side="left")
+        ctk.CTkLabel(foot, text="Local processing", font=SMALL,
+                     text_color=MUTED, anchor="e").pack(side="right", padx=16)
 
-        self.content = ctk.CTkFrame(self.root, fg_color="transparent",
-                                    corner_radius=0)
-        self.content.pack(side="top", fill="both", expand=True)
-
-    def _place_brand(self, w):
-        """Pin the mark and the status text to the header's right edge."""
-        w = int(w or 0)
-        if w < 8:
-            return
-        px = self._px
-        if self.brand_id is not None:
-            self.head_canvas.coords(self.brand_id, w - px(28), px(20))
-        edge = w - px(28) - (px(118) if self.brand_id is not None else 0)
-        self.head_canvas.coords(self.status_id, edge, px(40))
-        self.head_canvas.coords(self.status_sub_id, edge, px(66))
-
-    def _apply_head_art(self, w):
-        self._head_job = None
-        w = int(w or 0)
-        if w < 8 or w == self._head_w:
-            return
+    def _open_repo(self):
         try:
-            sc = float(ctk.ScalingTracker.get_widget_scaling(self.root))
+            webbrowser.open("https://github.com/account-IlIl/KYRO")
         except Exception:
-            sc = 1.0
-        h = int(round(134 * sc))
-        img = cover(photo("bg_head.png"), w, h)
-        if img is None:
-            return
-        self._head_w = w
-        self._head_photo = img
-        self.head_canvas.delete("art")
-        self.head_canvas.create_image(w // 2, h // 2, anchor="center",
-                                      image=img, tags="art")
-        self.head_canvas.tag_lower("art")
-        self._place_brand(w)
-
-    def _on_configure(self, event):
-        if event.widget is not self.root:
-            return
-        w = event.width
-        if w < 8:
-            return
-        self._place_brand(w)
-        if w == self._head_w:
-            return
-        if self._head_job:
-            try:
-                self.root.after_cancel(self._head_job)
-            except Exception:
-                pass
-        self._head_job = self.root.after(160, lambda: self._apply_head_art(w))
+            pass
 
     def _switch_tab(self, key):
         self._tab = key
@@ -672,26 +667,38 @@ class App:
         self.pages[key].pack(fill="both", expand=True)
         for k, btn in self.tab_btns.items():
             on = k == key
-            btn.configure(fg_color=RAISED if on else "transparent",
-                          text_color=WHITE if on else MUTED)
-            self.tab_markers[k].configure(fg_color=WHITE if on else SURFACE_ALT)
-        self.head_canvas.itemconfigure(self.crumb_id,
-                                       text="ACTIVE VIEW   /   " + key.upper())
+            muted, bright = self._nav_icons.get(k, (None, None))
+            kw = {"fg_color": theme.SELECTED if on else "transparent",
+                  "text_color": TEXT if on else SECONDARY}
+            if on and bright is not None:
+                kw["image"] = bright
+            elif muted is not None:
+                kw["image"] = muted
+            try:
+                btn.configure(**kw)
+            except Exception:
+                pass
         if key == "memory":
             self._mem_refresh()
             self._mem_job = self.root.after(2500, self._mem_tick)
+        elif key == "disk":
+            self._refresh_disk_ui()
+
     def _set_status(self, main, sub=None):
-        self.head_canvas.itemconfigure(self.status_id, text=main)
-        if sub is not None:
-            self.head_canvas.itemconfigure(self.status_sub_id, text=sub)
+        try:
+            self.status_lbl.configure(text=main)
+            if sub is not None:
+                self.status_sub_lbl.configure(text=sub)
+            self.foot_status.configure(
+                text="System ready" if main == "READY" else main)
+        except Exception:
+            pass
 
     def _page_head(self, page, title, desc):
-        ctk.CTkLabel(page, text=title, font=_f(18, True),
-                     text_color=WHITE).pack(anchor="w")
-        ctk.CTkLabel(page, text=desc, font=SMALL, text_color=MUTED).pack(
-            anchor="w", pady=(2, 0))
-        ctk.CTkFrame(page, height=1, fg_color=LINE, corner_radius=0).pack(
-            fill="x", pady=(8, 0))
+        ctk.CTkLabel(page, text=title, font=_f(22, True),
+                     text_color=TEXT).pack(anchor="w")
+        ctk.CTkLabel(page, text=desc, font=_f(11),
+                     text_color=MUTED).pack(anchor="w", pady=(2, 0))
 
     def _button(self, master, text, cmd, primary=False, width=0, height=38):
         kw = dict(text=text, command=cmd, height=height, corner_radius=8,
@@ -699,64 +706,106 @@ class App:
         if width:
             kw["width"] = width
         if primary:
-            kw.update(fg_color=WHITE, hover_color="#dedee4", text_color=INK,
+            kw.update(fg_color=WHITE, hover_color="#E4E4E7", text_color=INK,
                       border_width=0)
         else:
             kw.update(fg_color="transparent", hover_color=RAISED,
-                      text_color=TEXT, border_width=1, border_color=LINE)
+                      text_color=TEXT, border_width=1,
+                      border_color=BORDER_STRONG)
         return ctk.CTkButton(master, **kw)
 
     def _card(self, master, **kw):
         return ctk.CTkFrame(master, fg_color=SURFACE, border_width=1,
-                            border_color=LINE, corner_radius=10, **kw)
+                            border_color=LINE, corner_radius=12, **kw)
 
     # ---------------------------------------------------------------- cleaner
     def _build_cleaner(self):
         page = ctk.CTkFrame(self.content, fg_color="transparent", corner_radius=0)
         self.pages["clean"] = page
         body = ctk.CTkFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=28, pady=(18, 20))
-        self._page_head(body, "CLEANER",
-                        "Measure temp and cache locations, then delete only what you tick.")
+        body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
+        self._page_head(body, "System cleaner", "Reclaim space. Stay in control.")
 
-        row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(fill="x", pady=(12, 0))
+        scroll = ctk.CTkScrollableFrame(
+            body, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
+            scrollbar_button_hover_color=LINE)
+        scroll.pack(fill="both", expand=True, pady=(14, 0))
 
-        def stat(title, value_font):
-            c = self._card(row, height=100)
-            c.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        row = ctk.CTkFrame(scroll, fg_color="transparent")
+        row.pack(fill="x")
+
+        def stat2(title):
+            c = self._card(row, height=92)
+            c.pack(side="left", fill="x", expand=True, padx=(0, 6))
             c.pack_propagate(False)
             ctk.CTkLabel(c, text=title, font=TINY, text_color=MUTED,
-                         anchor="w").place(x=14, y=12)
-            lbl = ctk.CTkLabel(c, text="-", font=value_font, text_color=TEXT,
+                         anchor="w").place(x=16, y=14)
+            lbl = ctk.CTkLabel(c, text="-", font=MONO_L, text_color=TEXT,
                                anchor="w")
-            lbl.place(x=14, y=38)
-            return lbl
+            lbl.place(x=16, y=36)
+            return c, lbl
 
-        self.stat_bytes = stat("RECLAIMABLE", MONO_L)
-        self.stat_files = stat("FILES IN SCOPE", MONO_L)
-        self.stat_last = stat("LAST RUN", _f(13, True, mono=True))
-        self.stat_last.configure(text="never")
+        c1, self.stat_bytes = stat2("RECLAIMABLE SPACE")
+        c2, self.stat_files = stat2("FILES DETECTED")
+        c2.pack_configure(padx=(6, 0))
+        self.stat_lastline = ctk.CTkLabel(
+            c1, text="Last run: never", font=TINY,
+            text_color=MUTED, anchor="w")
+        self.stat_lastline.place(x=16, y=70)
+        ctk.CTkLabel(c2, text="%d cleanup categories" % len(self.clean_cats),
+                     font=TINY, text_color=MUTED, anchor="w").place(x=16, y=70)
+        self.break_labels = {}
+        self.break_canvas = None
 
-        card = self._card(body)
+        card = self._card(scroll)
+        card.pack(fill="x", pady=(12, 0))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=14)
+        ctk.CTkLabel(inner, text="SPACE BREAKDOWN", font=_f(9, True),
+                     text_color=MUTED, anchor="w").pack(anchor="w")
+        self.break_canvas = tk.Canvas(inner, height=14, bg=SURFACE,
+                                      highlightthickness=0, bd=0)
+        self.break_canvas.pack(fill="x", pady=(10, 8))
+        self.break_canvas.bind("<Configure>", lambda e: self._draw_breakdown())
+        legend = ctk.CTkFrame(inner, fg_color="transparent")
+        legend.pack(fill="x")
+        for name in ("Temporary", "Browser", "Apps", "Other"):
+            lbl = ctk.CTkLabel(legend, text="● " + name, font=TINY,
+                               text_color=MUTED, anchor="w")
+            lbl.pack(side="left", padx=(0, 16))
+            self.break_labels[name] = lbl
+
+        card = self._card(scroll)
         card.pack(fill="both", expand=True, pady=(12, 0))
-        scroll = ctk.CTkScrollableFrame(
-            card, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
-            scrollbar_button_hover_color=LINE)
-        scroll.pack(fill="both", expand=True, padx=10, pady=8)
+        head = ctk.CTkFrame(card, fg_color="transparent")
+        head.pack(fill="x", padx=16, pady=(12, 0))
+        ctk.CTkLabel(head, text="Cleanup categories", font=_f(12, True),
+                     text_color=TEXT, anchor="w").pack(side="left")
+        self.btn_none = self._button(head, "Clear",
+                                     lambda: self._clean_select(False),
+                                     width=70, height=32)
+        self.btn_none.pack(side="right")
+        self.btn_all = self._button(head, "Select all",
+                                    lambda: self._clean_select(True),
+                                    width=92, height=32)
+        self.btn_all.pack(side="right", padx=(0, 6))
 
+        lst = ctk.CTkFrame(card, fg_color="transparent")
+        lst.pack(fill="both", expand=True, padx=16, pady=(8, 12))
         for cat in self.clean_cats:
-            line = ctk.CTkFrame(scroll, fg_color="transparent", height=38)
-            line.pack(fill="x", pady=1, padx=4)
+            line = ctk.CTkFrame(lst, fg_color="transparent", height=38)
+            line.pack(fill="x", pady=1)
             var = tk.BooleanVar(value=cat.default)
             self.clean_vars[cat.key] = var
             name = cat.label + ("  [admin]" if cat.admin else "")
             cb = ctk.CTkCheckBox(line, text=name, variable=var, font=FONT,
-                                 text_color=MUTED if cat.admin else SOFT,
+                                 text_color=MUTED if cat.admin else TEXT,
                                  fg_color=WHITE, hover_color=SOFT,
-                                 border_color=LINE, checkmark_color=INK,
+                                 border_color=BORDER_STRONG,
+                                 checkmark_color=INK,
                                  checkbox_width=20, checkbox_height=20,
-                                 corner_radius=4)
+                                 corner_radius=6,
+                                 command=lambda: self._update_selinfo())
             cb.pack(side="left")
             if cat.admin and not self.admin:
                 var.set(False)
@@ -767,45 +816,117 @@ class App:
             Tooltip(cb, cat.desc)
 
         bar = ctk.CTkFrame(body, fg_color="transparent")
-        bar.pack(fill="x", pady=(10, 0))
-        self.btn_all = self._button(bar, "ALL", lambda: self._clean_select(True),
-                                    width=76, height=38)
-        self.btn_all.pack(side="left")
-        self.btn_none = self._button(bar, "NONE", lambda: self._clean_select(False),
-                                     width=76, height=38)
-        self.btn_none.pack(side="left", padx=(6, 0))
+        bar.pack(fill="x", pady=(12, 0))
+        self.clean_selinfo = ctk.CTkLabel(bar, text="", font=SMALL,
+                                          text_color=MUTED, anchor="w")
+        self.clean_selinfo.pack(side="left")
         self.clean_status = ctk.CTkLabel(bar, text="press SCAN to measure", font=TINY,
                                          text_color=MUTED, anchor="w")
         self.clean_status.pack(side="left", padx=(14, 0))
-        self.clean_btn = self._button(bar, "CLEAN SELECTED", self._clean_run,
-                                      primary=True, width=172, height=38)
+        self.clean_btn = self._button(bar, "Clean selected", self._clean_run,
+                                      primary=True, width=150, height=38)
         self.clean_btn.pack(side="right")
-        self.scan_btn = self._button(bar, "SCAN", self._clean_scan, width=104,
+        self.scan_btn = self._button(bar, "Scan", self._clean_scan, width=104,
                                      height=38)
         self.scan_btn.pack(side="right", padx=(6, 0))
 
         self.admin_link = None
         if not self.admin:
-            self.admin_link = ctk.CTkButton(
-                bar, text="RUN AS ADMIN", command=self._run_as_admin,
-                width=168, height=38, corner_radius=8,
-                font=_f(10, True), border_spacing=6,
-                fg_color="transparent", hover_color=RAISED,
-                text_color=WHITE, border_width=1, border_color=WHITE)
+            self.admin_link = self._button(bar, "RUN AS ADMIN", self._run_as_admin,
+                                           width=150, height=38)
             self.admin_link.pack(side="right", padx=(0, 10))
         self.clean_btn.configure(state="disabled")
+        self._scanned = False
+        self._update_selinfo()
+
+    def _breakdown_groups(self):
+        rest = [c.key for c in self.clean_cats
+                if c.key not in ("temp", "browser", "apps")]
+        return (("Temporary", ["temp"]), ("Browser", ["browser"]),
+                ("Apps", ["apps"]), ("Other", rest))
+
+    def _draw_breakdown(self):
+        if getattr(self, "break_canvas", None) is None:
+            return
+        try:
+            w = self.break_canvas.winfo_width()
+        except Exception:
+            return
+        if w < 2:
+            return
+        shades = ["#FAFAFA", "#A1A1AA", "#62626B", "#3A3A41"]
+        groups = self._breakdown_groups()
+        totals = []
+        for _name, keys in groups:
+            totals.append(sum(self._clean_last.get(k, (0, 0))[1] for k in keys))
+        total = sum(totals)
+        cv = self.break_canvas
+        cv.delete("seg")
+        if total <= 0:
+            cv.create_rectangle(0, 0, w, 14, fill=theme.SELECTED, outline="",
+                                tags="seg")
+        else:
+            cum = 0
+            x = 0
+            for n, b in zip(shades, totals):
+                cum += b
+                x2 = round(w * cum / total)
+                if b > 0:
+                    cv.create_rectangle(x, 0, max(x2, x + 1), 14, fill=n,
+                                        outline="", tags="seg")
+                x = x2
+        for (name, _keys), b in zip(groups, totals):
+            lbl = self.break_labels.get(name)
+            if lbl is not None:
+                try:
+                    lbl.configure(text="● %s  %s" % (name, cleaner.human(b)))
+                except Exception:
+                    pass
+
+    def _update_selinfo(self):
+        try:
+            sel = [c for c in self.clean_cats
+                   if self.clean_vars.get(c.key) is not None
+                   and self.clean_vars[c.key].get()
+                   and (self.admin or not c.admin)]
+        except Exception:
+            return
+        est = sum(self._clean_last.get(c.key, (0, 0))[1] for c in sel)
+        if len(sel) == 0:
+            text = "Nothing selected"
+        elif getattr(self, "_scanned", False):
+            text = "%d categories selected · about %s selected" % (
+                len(sel), cleaner.human(est))
+        else:
+            text = "%d categories selected" % len(sel)
+        try:
+            self.clean_selinfo.configure(text=text)
+            if not self._busy and getattr(self, "_scanned", False) and sel:
+                self.clean_btn.configure(state="normal")
+            elif not self._busy:
+                self.clean_btn.configure(state="disabled")
+        except Exception:
+            pass
 
     def _clean_select(self, on):
         for cat in self.clean_cats:
             if cat.admin and not self.admin:
                 continue
             self.clean_vars[cat.key].set(on)
+        self._update_selinfo()
 
     def _clean_buttons(self, on):
         state = "normal" if on else "disabled"
-        for b in (self.scan_btn, self.clean_btn, self.btn_all, self.btn_none):
+        for b in (self.scan_btn, self.btn_all, self.btn_none):
             try:
                 b.configure(state=state)
+            except Exception:
+                pass
+        if on:
+            self._update_selinfo()
+        else:
+            try:
+                self.clean_btn.configure(state="disabled")
             except Exception:
                 pass
 
@@ -838,13 +959,16 @@ class App:
             self.clean_size_lbls[cat.key].configure(text=cleaner.human(b))
             total += b
         self._last_total = total
+        self._scanned = True
         self.stat_bytes.configure(text=cleaner.human(total))
         self.stat_files.configure(text="{:,}".format(files))
+        self._draw_breakdown()
         self.clean_status.configure(
             text="scan complete - %s reclaimable - tick what to remove"
                  % cleaner.human(total), text_color=GOOD)
         self._busy = False
         self._clean_buttons(True)
+        self._update_selinfo()
         self._set_status("READY", self._idle_sub())
 
     def _idle_sub(self):
@@ -924,7 +1048,8 @@ class App:
         self._busy = False
         self._clean_buttons(True)
         self._set_status("READY", self._idle_sub())
-        self.stat_last.configure(text=locale_date() + "  " + locale_time())
+        self.stat_lastline.configure(
+            text="Last run: " + locale_date() + "  " + locale_time())
         if holders:
             self._log("skipped files held by: " + ", ".join(holders))
             from tkinter import messagebox
@@ -941,66 +1066,97 @@ class App:
         page = ctk.CTkFrame(self.content, fg_color="transparent", corner_radius=0)
         self.pages["memory"] = page
         body = ctk.CTkFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=28, pady=(18, 20))
+        body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
         self._page_head(
-            body, "MEMORY",
-            "Trim working sets, purge standby memory and flush the file cache.")
+            body, "Memory manager",
+            "Monitor and manage system memory.")
 
-        row = ctk.CTkFrame(body, fg_color="transparent")
-        row.pack(fill="x", pady=(12, 0))
+        scroll = ctk.CTkScrollableFrame(
+            body, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
+            scrollbar_button_hover_color=LINE)
+        scroll.pack(fill="both", expand=True, pady=(14, 0))
+
+        card = self._card(scroll)
+        card.pack(fill="x")
+        grow = ctk.CTkFrame(card, fg_color="transparent")
+        grow.pack(fill="x", padx=20, pady=18)
+        self.gauge = tk.Canvas(grow, width=176, height=176, bg=SURFACE,
+                               highlightthickness=0, bd=0)
+        self.gauge.pack(side="left")
+        stats = ctk.CTkFrame(grow, fg_color="transparent")
+        stats.pack(side="left", fill="both", expand=True, padx=(24, 0))
 
         def stat(title):
-            c = self._card(row, height=100)
-            c.pack(side="left", fill="x", expand=True, padx=(0, 10))
-            c.pack_propagate(False)
-            ctk.CTkLabel(c, text=title, font=TINY, text_color=MUTED,
-                         anchor="w").place(x=14, y=12)
-            lbl = ctk.CTkLabel(c, text="-", font=MONO_L, text_color=TEXT,
+            ctk.CTkLabel(stats, text=title, font=TINY, text_color=MUTED,
+                         anchor="w").pack(fill="x", pady=(10, 0))
+            lbl = ctk.CTkLabel(stats, text="-", font=MONO_L, text_color=TEXT,
                                anchor="w")
-            lbl.place(x=14, y=38)
+            lbl.pack(fill="x")
             return lbl
 
-        self.mem_total = stat("TOTAL RAM")
+        self.mem_total = stat("TOTAL")
         self.mem_used = stat("IN USE")
-        self.mem_free = stat("FREE")
+        self.mem_free = stat("AVAILABLE")
 
-        card = self._card(body)
-        card.pack(fill="both", expand=True, pady=(12, 0))
-        ctk.CTkLabel(card, text="WHAT THE PASS DOES", font=_f(9, True),
+        card = self._card(scroll)
+        card.pack(fill="x", pady=(12, 0))
+        ctk.CTkLabel(card, text="OPERATIONS", font=_f(9, True),
                      text_color=MUTED, anchor="w").pack(
             fill="x", padx=18, pady=(16, 4))
         for line in (
-                "Trims every process working set (EmptyWorkingSet).",
-                "Purges the standby list - admin only (NtSetSystemInformation).",
-                "Flushes the system file cache - admin only (SetSystemFileCacheSize)."):
-            ctk.CTkLabel(card, text=line, font=TINY, text_color=SOFT,
+                "Trim process working sets (EmptyWorkingSet).",
+                "Purge the standby memory list - admin only (NtSetSystemInformation).",
+                "Flush the system file cache - admin only (SetSystemFileCacheSize)."):
+            ctk.CTkLabel(card, text=line, font=TINY, text_color=SECONDARY,
                          anchor="w", justify="left").pack(
                 fill="x", padx=18, pady=(0, 3))
         self.mem_note = ctk.CTkLabel(
             card, text="", font=TINY, text_color=MUTED, anchor="w",
-            justify="left", wraplength=1020)
+            justify="left", wraplength=900)
         self.mem_note.pack(fill="x", padx=18, pady=(10, 4))
         ctk.CTkLabel(
-            card, text="Windows reclaims memory on its own; this asks it to "
-                       "do it now. Protected processes cannot be opened and "
-                       "are skipped.",
+            card, text="Windows manages memory automatically; manual trimming "
+                       "can temporarily reduce performance, and more free RAM "
+                       "does not always mean a faster PC. Protected processes "
+                       "cannot be opened and are skipped.",
             font=TINY, text_color=MUTED, anchor="w", justify="left",
-            wraplength=1020).pack(fill="x", padx=18, pady=(0, 10))
+            wraplength=900).pack(fill="x", padx=18, pady=(0, 14))
 
         bar = ctk.CTkFrame(body, fg_color="transparent")
-        bar.pack(fill="x", pady=(10, 0))
-        self.mem_btn = self._button(bar, "FREE MEMORY", self._mem_clean,
-                                    primary=True, width=172, height=38)
+        bar.pack(fill="x", pady=(12, 0))
+        self.mem_btn = self._button(bar, "Free memory", self._mem_clean,
+                                    primary=True, width=160, height=38)
         self.mem_btn.pack(side="right")
-        self.mem_refresh_btn = self._button(bar, "REFRESH", self._mem_refresh,
-                                            width=112, height=38)
+        self.mem_refresh_btn = self._button(bar, "Refresh", self._mem_refresh,
+                                            width=110, height=38)
         self.mem_refresh_btn.pack(side="right", padx=(6, 0))
         self.mem_status = ctk.CTkLabel(bar, text="ready", font=TINY,
                                        text_color=MUTED, anchor="w",
-                                       justify="left", wraplength=620)
+                                       justify="left", wraplength=560)
         self.mem_status.pack(side="left")
 
         self._mem_refresh()
+
+    def _draw_gauge(self, pct_text, fraction):
+        if getattr(self, "gauge", None) is None:
+            return
+        cv = self.gauge
+        try:
+            cv.delete("gauge")
+            cv.create_arc(14, 14, 162, 162, start=90, extent=-270,
+                          style="arc", outline=theme.SELECTED, width=12,
+                          tags="gauge")
+            if fraction > 0:
+                cv.create_arc(14, 14, 162, 162, start=90,
+                              extent=-270 * max(0.0, min(1.0, fraction)),
+                              style="arc", outline=TEXT, width=12,
+                              tags="gauge")
+            cv.create_text(88, 84, text=pct_text, fill=TEXT, tags="gauge",
+                           font=_f(24, True, mono=True))
+            cv.create_text(88, 112, text="in use", fill=MUTED, tags="gauge",
+                           font=_f(10))
+        except Exception:
+            pass
 
     def _mem_refresh(self):
         if self._closed:
@@ -1012,10 +1168,12 @@ class App:
         self.mem_free.configure(text=memory.human(avail) if total else "-")
         if total:
             pct = int(round(used * 100.0 / total))
+            self._draw_gauge("%d%%" % pct, used / total)
             self.mem_note.configure(
                 text="%d%% in use - %s available of %s" % (
                     pct, memory.human(avail), memory.human(total)))
         else:
+            self._draw_gauge("-", 0)
             self.mem_note.configure(text="memory stats unavailable")
 
     def _mem_tick(self):
@@ -1047,7 +1205,7 @@ class App:
         self._mem_busy = False
         if self._closed:
             return
-        self.mem_btn.configure(state="normal", text="FREE MEMORY")
+        self.mem_btn.configure(state="normal", text="Free memory")
         self.mem_refresh_btn.configure(state="normal")
         self._mem_refresh()
         parts = ["trimmed %d processes" % result.get("trimmed", 0)]
@@ -1069,8 +1227,8 @@ class App:
         self.pages["settings"] = page
         body = ctk.CTkFrame(page, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=28, pady=(14, 12))
-        self._page_head(body, "SETTINGS",
-                        "Startup, drive selection and disk tools.")
+        self._page_head(body, "Preferences",
+                        "Startup, tray, updates and about.")
 
         scroll = ctk.CTkScrollableFrame(
             body, fg_color="transparent", scrollbar_button_color=SURFACE,
@@ -1136,13 +1294,49 @@ class App:
                                              width=110, height=34)
         self.update_check_btn.pack(side="left")
 
-        # disk
+        # about
         card = self._card(scroll)
         card.pack(fill="x", pady=(0, 8))
-        top = ctk.CTkFrame(card, fg_color="transparent")
-        top.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(top, text="DISK", font=_f(10, True),
-                     text_color=TEXT).pack(side="left")
+        ctk.CTkLabel(card, text="ABOUT", font=_f(10, True), anchor="w",
+                     text_color=TEXT).pack(fill="x", padx=16, pady=(12, 0))
+        ctk.CTkLabel(card, text="KYRO %s — free and open-source PC cleaner "
+                     "by Synth.\nMIT License." % VERSION,
+                     font=TINY, text_color=MUTED, anchor="w",
+                     justify="left").pack(fill="x", padx=16, pady=(2, 0))
+        repo_lbl = ctk.CTkLabel(card, text="github.com/account-IlIl/KYRO",
+                                font=TINY, text_color=SECONDARY, anchor="w",
+                                cursor="hand2")
+        repo_lbl.pack(fill="x", padx=16, pady=(4, 0))
+        repo_lbl.bind("<Button-1>", lambda _: self._open_repo())
+        repo_lbl.bind("<Enter>", lambda _: repo_lbl.configure(text_color=TEXT))
+        repo_lbl.bind("<Leave>", lambda _: repo_lbl.configure(text_color=MUTED))
+        ctk.CTkLabel(card, text="Made by Synth", font=TINY,
+                     text_color=MUTED, anchor="w").pack(
+            fill="x", padx=16, pady=(4, 12))
+
+        self.settings_state = ctk.CTkLabel(body, text="", font=TINY,
+                                           text_color=MUTED, anchor="w")
+        self.settings_state.pack(fill="x", pady=(6, 0))
+
+        self._refresh_settings_ui()
+
+    def _build_disk(self):
+        page = ctk.CTkFrame(self.content, fg_color="transparent", corner_radius=0)
+        self.pages["disk"] = page
+        body = ctk.CTkFrame(page, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
+        self._page_head(body, "Storage manager",
+                        "Drives, largest files and optimization.")
+
+        scroll = ctk.CTkScrollableFrame(
+            body, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
+            scrollbar_button_hover_color=LINE)
+        scroll.pack(fill="both", expand=True, pady=(14, 0))
+
+        card = self._card(scroll)
+        card.pack(fill="x")
+        ctk.CTkLabel(card, text="DRIVE", font=_f(10, True), anchor="w",
+                     text_color=TEXT).pack(fill="x", padx=16, pady=(12, 0))
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(8, 0))
         values = [d["path"] for d in self.drives] or ["-"]
@@ -1153,23 +1347,29 @@ class App:
             dropdown_hover_color=RAISED, dropdown_text_color=TEXT,
             command=self._on_disk_change)
         self.disk_menu.pack(side="left")
-        self.disk_scan_btn = self._button(row, "SCAN DISK", self._scan_disk,
+        self.disk_refresh = self._button(row, "Refresh", self._refresh_drives,
+                                         width=100, height=38)
+        self.disk_refresh.pack(side="left", padx=(6, 0))
+        self.disk_scan_btn = self._button(row, "Scan disk", self._scan_disk,
                                           width=124, height=38)
         self.disk_scan_btn.pack(side="right")
-        self.disk_opt_btn = self._button(row, "OPTIMIZE", self._optimize_click,
+        self.disk_opt_btn = self._button(row, "Optimize", self._optimize_click,
                                          width=118, height=38)
         self.disk_opt_btn.pack(side="right", padx=(0, 6))
-        self.disk_refresh = self._button(row, "REFRESH", self._refresh_drives,
-                                         width=100, height=38)
-        self.disk_refresh.pack(side="right", padx=(0, 6))
         self.disk_stats = ctk.CTkLabel(card, text="", font=MONO,
                                        text_color=SOFT, anchor="w")
-        self.disk_stats.pack(fill="x", padx=16, pady=(6, 0))
+        self.disk_stats.pack(fill="x", padx=16, pady=(8, 0))
+        self.disk_bar = ctk.CTkProgressBar(card, height=8, fg_color=RAISED,
+                                           progress_color=WHITE)
+        self.disk_bar.set(0)
+        self.disk_bar.pack(fill="x", padx=16, pady=(6, 0))
         self.disk_result = ctk.CTkLabel(card, text="", font=TINY,
                                         text_color=MUTED, anchor="w",
-                                        justify="left", wraplength=1020)
-        self.disk_result.pack(fill="x", padx=16, pady=(0, 8))
+                                        justify="left", wraplength=900)
+        self.disk_result.pack(fill="x", padx=16, pady=(6, 12))
 
+        card = self._card(scroll)
+        card.pack(fill="x", pady=(12, 0))
         self._section_label(card, "LARGEST FILES")
         files_box = ctk.CTkFrame(card, fg_color="transparent")
         files_box.pack(fill="x", padx=12)
@@ -1183,14 +1383,10 @@ class App:
         self.big_note = ctk.CTkLabel(
             card, text="scan disk to list the biggest files and folders",
             font=TINY, text_color=MUTED, anchor="w", justify="left",
-            wraplength=1020)
-        self.big_note.pack(fill="x", padx=16, pady=(4, 10))
+            wraplength=900)
+        self.big_note.pack(fill="x", padx=16, pady=(4, 12))
 
-        self.settings_state = ctk.CTkLabel(body, text="", font=TINY,
-                                           text_color=MUTED, anchor="w")
-        self.settings_state.pack(fill="x", pady=(6, 0))
-
-        self._refresh_settings_ui()
+        self._refresh_disk_ui()
 
     def _section_label(self, parent, text):
         wrap = ctk.CTkFrame(parent, fg_color="transparent")
@@ -1263,14 +1459,18 @@ class App:
         else:
             upd = "Checked on launch against GitHub Releases."
         self.update_note.configure(text=upd)
+        self.settings_state.configure(text="saved to " + settings.PATH)
+
+    def _refresh_disk_ui(self):
+        if getattr(self, "disk_menu", None) is None:
+            return
         if self.drives:
             cur = self.cfg.get("disk") or self.drives[0]["path"]
             self.disk_menu.set(cur)
             self._show_drive_usage(cur)
-            if not self.disk_result.cget("text"):
+            if not (self.disk_result.cget("text") or "").strip():
                 self.disk_result.configure(
                     text="scan disk sizes cleaner roots and lists the biggest files")
-        self.settings_state.configure(text="saved to " + settings.PATH)
 
     def _save(self):
         settings.save(self.cfg)
@@ -1653,9 +1853,14 @@ class App:
             self.disk_stats.configure(text="drive unavailable")
             return
         pct = (d["used"] / d["total"] * 100.0) if d["total"] else 0
+        bar = getattr(self, "disk_bar", None)
         if not d["total"]:
+            if bar is not None:
+                bar.set(0)
             self.disk_stats.configure(text="%s   measuring ..." % d["path"])
             return
+        if bar is not None:
+            bar.set(d["used"] / d["total"])
         self.disk_stats.configure(
             text="%s   total %s   used %s (%.0f%%)   free %s" % (
                 d["path"], cleaner.human(d["total"]), cleaner.human(d["used"]),
@@ -1837,7 +2042,7 @@ class App:
         self._defrag_cancel = False
         self._busy = True
         self.disk_scan_btn.configure(state="disabled")
-        self.disk_opt_btn.configure(text="STOP")
+        self.disk_opt_btn.configure(text="Stop")
         self.disk_result.configure(text="optimizing %s ..." % drive)
         self._set_status("OPTIMIZING", "%s - Windows defrag /O" % drive)
         self._log("disk optimize started on %s" % drive)
@@ -1874,7 +2079,7 @@ class App:
     def _optimize_done(self, drive, code, tail):
         self._defrag_proc = None
         self._busy = False
-        self.disk_opt_btn.configure(text="OPTIMIZE", state="normal")
+        self.disk_opt_btn.configure(text="Optimize", state="normal")
         self.disk_scan_btn.configure(state="normal")
         self._load_drive_usage()
         if self._defrag_cancel:
@@ -1909,28 +2114,69 @@ class App:
         page = ctk.CTkFrame(self.content, fg_color="transparent", corner_radius=0)
         self.pages["log"] = page
         body = ctk.CTkFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=28, pady=(18, 20))
-        self._page_head(body, "LOG", "Cleanup history, disk scans and optimizations.")
+        body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
+        self._page_head(body, "Activity history",
+                        "Cleanup, disk, memory and update events.")
 
         box = self._card(body)
-        box.pack(fill="both", expand=True, pady=(12, 0))
+        box.pack(fill="both", expand=True, pady=(14, 0))
+        head = ctk.CTkFrame(box, fg_color="transparent")
+        head.pack(fill="x", padx=16, pady=(12, 0))
+        self.log_view_lbl = ctk.CTkLabel(head, text="TIMELINE", font=_f(9, True),
+                                         text_color=MUTED, anchor="w")
+        self.log_view_lbl.pack(side="left")
+        self.log_btn_raw = self._button(head, "Raw log",
+                                        lambda: self._set_log_view("raw"),
+                                        width=90, height=32)
+        self.log_btn_raw.pack(side="right")
+        self.log_btn_timeline = self._button(
+            head, "Timeline", lambda: self._set_log_view("timeline"),
+            width=90, height=32)
+        self.log_btn_timeline.pack(side="right", padx=(0, 6))
+
+        self.log_timeline = ctk.CTkScrollableFrame(
+            box, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
+            scrollbar_button_hover_color=LINE)
+        self.log_timeline.pack(fill="both", expand=True, padx=8, pady=(8, 12))
+        self._log_rows = []
+        self._log_last_date = None
+
         self.log_box = ctk.CTkTextbox(box, fg_color=ENTRY_BG, border_width=1,
                                       border_color=LINE, corner_radius=6,
                                       text_color=SOFT, font=MONO, wrap="word",
                                       scrollbar_button_color=RAISED,
                                       scrollbar_button_hover_color=LINE)
-        self.log_box.pack(fill="both", expand=True, padx=12, pady=12)
         self.log_box.configure(state="disabled")
 
         bar = ctk.CTkFrame(body, fg_color="transparent")
         bar.pack(fill="x", pady=(10, 0))
-        self._button(bar, "CLEAR LOG", self._clear_log, width=124, height=38).pack(
+        self._button(bar, "Clear log", self._clear_log, width=124, height=38).pack(
             side="left")
-        self._button(bar, "OPEN SETTINGS FOLDER", self._open_settings_dir,
-                     width=214, height=38).pack(side="left", padx=(8, 0))
+        self._button(bar, "Open settings folder", self._open_settings_dir,
+                     width=190, height=38).pack(side="left", padx=(8, 0))
 
         for line in self.cfg.get("history") or []:
             self._append_log(line)
+        self._set_log_view("timeline")
+
+    def _set_log_view(self, mode):
+        self._log_view = mode
+        try:
+            if mode == "raw":
+                self.log_timeline.pack_forget()
+                self.log_box.pack(fill="both", expand=True, padx=12, pady=(8, 12))
+                self.log_box.see("end")
+                self.log_view_lbl.configure(text="RAW LOG")
+            else:
+                self.log_box.pack_forget()
+                self.log_timeline.pack(fill="both", expand=True, padx=8,
+                                       pady=(8, 12))
+                self.log_view_lbl.configure(text="TIMELINE")
+            on = theme.SELECTED
+            self.log_btn_timeline.configure(fg_color=on if mode == "timeline" else "transparent")
+            self.log_btn_raw.configure(fg_color=on if mode == "raw" else "transparent")
+        except Exception:
+            pass
 
     def _append_log(self, line):
         box = self.log_box
@@ -1941,11 +2187,48 @@ class App:
             box.delete("1.0", "%d.0" % (total - LOG_LINES + 1))
         box.see("end")
         box.configure(state="disabled")
+        self._append_timeline(line)
 
-    def _log(self, line):
-        stamp = locale_date() + "  " + locale_time()
-        settings.add_history(self.cfg, line, stamp)
-        self._append_log("%s  %s" % (stamp, line))
+    def _append_timeline(self, line):
+        tl = getattr(self, "log_timeline", None)
+        if tl is None:
+            return
+        parts = line.split("  ", 2)
+        if len(parts) >= 3:
+            date, timestr, msg = parts[0], parts[1], parts[2]
+        else:
+            date, timestr, msg = "", "", line
+        if date and date != getattr(self, "_log_last_date", None):
+            ctk.CTkLabel(tl, text=date, font=_f(10, True), text_color=TEXT,
+                         anchor="w").pack(fill="x", padx=8, pady=(10, 4))
+            self._log_last_date = date
+        low = msg.lower()
+        if "freed" in low or "completed" in low or "purged" in low or "flushed" in low:
+            color = GOOD
+        elif any(w in low for w in ("skipped", "failed", "needs admin", "declined")):
+            color = theme.WARNING
+        else:
+            color = MUTED
+        row = ctk.CTkFrame(tl, fg_color="transparent")
+        row.pack(fill="x", padx=8, pady=1)
+        ctk.CTkLabel(row, text="●", font=_f(9), text_color=color).pack(
+            side="left", padx=(2, 8))
+        ctk.CTkLabel(row, text=timestr, font=TINY, text_color=MUTED,
+                     anchor="w", width=74).pack(side="left")
+        ctk.CTkLabel(row, text=msg, font=SMALL, text_color=SOFT, anchor="w",
+                     justify="left", wraplength=760).pack(
+            side="left", fill="x", expand=True)
+        self._log_rows.append(row)
+        while len(self._log_rows) > LOG_TIMELINE_ROWS:
+            old = self._log_rows.pop(0)
+            try:
+                old.destroy()
+            except Exception:
+                pass
+        try:
+            tl._parent_canvas.yview_moveto(1.0)
+        except Exception:
+            pass
 
     def _clear_log(self):
         self.cfg["history"] = []
@@ -1953,6 +2236,18 @@ class App:
         self.log_box.configure(state="normal")
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
+        try:
+            for child in list(self.log_timeline.winfo_children()):
+                child.destroy()
+        except Exception:
+            pass
+        self._log_rows = []
+        self._log_last_date = None
+
+    def _log(self, line):
+        stamp = locale_date() + "  " + locale_time()
+        settings.add_history(self.cfg, line, stamp)
+        self._append_log("%s  %s" % (stamp, line))
 
     def _open_settings_dir(self):
         try:

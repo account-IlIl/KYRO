@@ -80,25 +80,26 @@ the temporary-files category.
   when the read is denied.
 
 ### UI shell (`kyro_ui.py`)
-- CustomTkinter port of the CTheme palette: Ink `#060608`, Surface
-  `#0f0f12`, SurfaceAlt `#16161a`, Raised `#1c1c21`, Line `#484852`,
-  Text `#f6f6f8`, Muted `#9898a4`. Segoe UI for prose, Consolas for numbers.
-- 1140×880, minimum 1000×820. Type sizes are driven by `UI_SCALE` (1.15)
-  through `_f(size, bold, mono)`; bump the constant to resize every font at
-  once, then check the fixed heights that hold text. Header band shows
-  `bg_head.png`, a pre-baked grayscale photo with shade and 40 px grid, loaded
-  by Tk and integer-downscaled to cover the band — no runtime image work, no
-  Pillow. `make_assets.py` regenerates it from `bg.jpg`. The footer holds a
-  single clickable SUPPORT button in the footer that opens
-  `https://ox0n.cloud/`.
-  The header art is re-picked, debounced, on width change and honours
-  CustomTkinter widget scaling. `_dark_titlebar()` sets the DWM caption to
-  `#0f0f12` with light text.
-- Four pages: CLEANER, MEMORY, SETTINGS, LOG, plus the `Splash` intro — a
-  transparent borderless window (colorkeyed magenta, applied to the canvas
-  HWND as a layered window) floating the baked `splash_bg.png` emblem over
-  the desktop, then a 2 s eased progress bar and the version stamp. The
-  splash falls back to canvas-drawn text if the image is missing.
+- Obsidian redesign (see `revamp/KYRO-Obsidian-Design-Handoff.md` locally):
+  tokens live in `kyro_theme.py` — background `#09090B`, sidebar `#101012`,
+  surface `#151518`, border `#29292E`, text `#FAFAFA`/`#A1A1AA`/`#85858E`,
+  accent `#F4F4F5`, success `#86C9A2`, warning `#E8C17A`, error `#F28B8B`.
+  Inter is used when the font family is available, otherwise Segoe UI;
+  Consolas for numbers/logs.
+- Compact 56 px header (32 px emblem, "KYRO / System utility", READY +
+  ADMIN/STANDARD status), 200 px sidebar (WORKSPACE nav with generated
+  outline icons, SUPPORT button to `https://ox0n.cloud/`, admin status,
+  Open source and Made by Synth lines) and a 30 px status footer
+  ("System ready" / "Local processing"). 1140×910, minimum 960×680.
+  Type sizes are driven by `UI_SCALE` (1.15) through `_f(size, bold, mono)`;
+  bump the constant to resize every font at once, then check the fixed
+  heights that hold text. `_dark_titlebar()` sets the DWM caption to
+  `#101012` with light text.
+- Five pages: Cleaner, Memory, Disk, Log, Settings, plus the `Splash`
+  intro — a transparent borderless window (colorkeyed magenta, applied to
+  the canvas HWND as a layered window) floating the baked `splash_bg.png`
+  emblem over the desktop, then a 2 s eased progress bar and the version
+  stamp. The splash falls back to canvas-drawn text if the image is missing.
 - `Welcome` is the one-time first-run modal. Two checkboxes, both on by
   default: START WITH WINDOWS registers the logon task on CONTINUE;
   CLOSE TO TRAY sets `close_to_tray`. `cfg["first_run"]` flips to false
@@ -135,8 +136,23 @@ the temporary-files category.
   then confirms with a list and estimated size, runs on a worker thread,
   reports freed bytes, names any apps holding skipped files in a dialog
   (Restart Manager), then rescans.
-- Settings page: startup switch, CLOSE TO TRAY switch, drive dropdown +
-  REFRESH, SCAN DISK, OPTIMIZE, largest-files and largest-folders lists.
+- Cleaner page: two stat cards (reclaimable space with last-run metadata,
+  files detected), a grayscale space-breakdown bar (Temporary / Browser /
+  Apps / Other from scan results, zero-safe), category list with
+  Select all / Clear in its heading, and a fixed action bar with live
+  selected-count/bytes text. Clean stays disabled until a scan has run and
+  at least one eligible category is ticked.
+- Memory page: circular Canvas gauge (percentage center, text equivalent
+  in the stats column) over Total / In use / Available, operations card,
+  fixed Refresh / Free memory action bar.
+- Disk page (relocated from Settings): drive selector + Refresh, usage
+  text with a utilization bar, SCAN DISK, OPTIMIZE, and the
+  largest-files/folders lists.
+- Log page: date-grouped timeline (newest 120 rows, others stay in Raw)
+  with a Timeline / Raw log toggle; the raw textbox remains the source of
+  truth. Clear log and Open settings folder are preserved.
+- Settings page: startup switch, CLOSE TO TRAY switch, CHECK FOR UPDATES
+  switch + CHECK NOW, and an About card (version, MIT, repo link).
 - SCAN DISK measures the cleaner roots on the selected drive, then calls
   `kyro_cleaner.big_files()` on a daemon thread. That walk is time-boxed at
   `BIG_SCAN_SECONDS` (25 s), prunes reparse points and skips hardlinked or

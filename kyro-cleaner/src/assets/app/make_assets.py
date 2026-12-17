@@ -3,6 +3,7 @@
 The app itself loads plain PNGs through Tk, so Pillow never ships in the exe.
 Run this after editing bg.jpg or logo.png.
 """
+import math
 import os
 
 from PIL import Image, ImageDraw, ImageOps
@@ -109,11 +110,65 @@ def icon():
                     (128, 128), (256, 256)])
 
 
+def _sparkle(d, c):
+    d.polygon([(40, 6), (48, 32), (74, 40), (48, 48), (40, 74), (32, 48),
+               (6, 40), (32, 32)], outline=c, width=4)
+
+
+def _chip(d, c):
+    d.rectangle([24, 24, 56, 56], outline=c, width=4)
+    for x in (32, 40, 48):
+        d.line([(x, 24), (x, 12)], fill=c, width=4)
+        d.line([(x, 56), (x, 68)], fill=c, width=4)
+    for y in (32, 40, 48):
+        d.line([(24, y), (12, y)], fill=c, width=4)
+        d.line([(56, y), (68, y)], fill=c, width=4)
+
+
+def _disk(d, c):
+    d.ellipse([16, 18, 64, 36], outline=c, width=4)
+    d.line([(16, 27), (16, 54)], fill=c, width=4)
+    d.line([(64, 27), (64, 54)], fill=c, width=4)
+    d.arc([16, 36, 64, 72], start=0, end=180, fill=c, width=4)
+    d.ellipse([34, 24, 46, 31], fill=c)
+
+
+def _clock(d, c):
+    d.ellipse([12, 12, 68, 68], outline=c, width=4)
+    d.line([(40, 40), (40, 24)], fill=c, width=4)
+    d.line([(40, 40), (54, 48)], fill=c, width=4)
+
+
+def _gear(d, c):
+    d.ellipse([30, 30, 50, 50], outline=c, width=4)
+    for i in range(8):
+        a = math.radians(i * 45)
+        x1, y1 = 40 + 15 * math.cos(a), 40 + 15 * math.sin(a)
+        x2, y2 = 40 + 26 * math.cos(a), 40 + 26 * math.sin(a)
+        d.line([(x1, y1), (x2, y2)], fill=c, width=5)
+
+
+def nav_icons():
+    """16-20px outline nav icons in muted and bright variants."""
+    muted = (133, 133, 142, 255)
+    bright = (250, 250, 250, 255)
+    for name, fn in (("cleaner", _sparkle), ("memory", _chip),
+                     ("disk", _disk), ("log", _clock), ("settings", _gear)):
+        for suffix, color in (("", muted), ("_on", bright)):
+            img = Image.new("RGBA", (80, 80), (0, 0, 0, 0))
+            fn(ImageDraw.Draw(img), color)
+            img.resize((20, 20), Image.Resampling.LANCZOS).save(
+                os.path.join(HERE, "icon_%s%s.png" % (name, suffix)),
+                optimize=True)
+
+
 if __name__ == "__main__":
     head_art()
     splash_mark()
     splash_bg()
     plain("logo_96.png", (96, 96))
     plain("logo_66.png", (66, 66))
+    plain("logo_32.png", (32, 32))
     icon()
+    nav_icons()
     print("assets written to", HERE)
