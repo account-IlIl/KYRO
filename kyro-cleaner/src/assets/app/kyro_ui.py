@@ -735,14 +735,14 @@ class App:
         row.pack(fill="x")
 
         def stat2(title):
-            c = self._card(row, height=92)
+            c = self._card(row, height=108)
             c.pack(side="left", fill="x", expand=True, padx=(0, 6))
             c.pack_propagate(False)
             ctk.CTkLabel(c, text=title, font=TINY, text_color=MUTED,
-                         anchor="w").place(x=16, y=14)
+                         anchor="w").pack(anchor="w", padx=16, pady=(14, 0))
             lbl = ctk.CTkLabel(c, text="-", font=MONO_L, text_color=TEXT,
                                anchor="w")
-            lbl.place(x=16, y=36)
+            lbl.pack(anchor="w", padx=16, pady=(2, 0))
             return c, lbl
 
         c1, self.stat_bytes = stat2("RECLAIMABLE SPACE")
@@ -751,9 +751,10 @@ class App:
         self.stat_lastline = ctk.CTkLabel(
             c1, text="Last run: never", font=TINY,
             text_color=MUTED, anchor="w")
-        self.stat_lastline.place(x=16, y=70)
+        self.stat_lastline.pack(anchor="w", padx=16, pady=(2, 14))
         ctk.CTkLabel(c2, text="%d cleanup categories" % len(self.clean_cats),
-                     font=TINY, text_color=MUTED, anchor="w").place(x=16, y=70)
+                     font=TINY, text_color=MUTED, anchor="w").pack(
+            anchor="w", padx=16, pady=(2, 14))
         self.break_labels = {}
         self.break_canvas = None
 
