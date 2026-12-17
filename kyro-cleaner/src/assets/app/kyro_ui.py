@@ -219,7 +219,6 @@ def cover(img, w, h):
 
 
 COL_KEY = "#ff00ff"
-WS_KEY = "#010203"  # near-black colorkey for workspace containers (invisible blends)
 
 
 def _colorkey_widget(widget, key=COL_KEY):
@@ -523,7 +522,6 @@ class App:
         self._mem_job = None
         self._update_dialog = None
         self._update_cancel = threading.Event()
-        self._pending_key = []
         self._update_latest = ""
         self._update_checked_at = ""
 
@@ -567,7 +565,6 @@ class App:
         self.root.after(1500, self._self_clean)
         self.root.after(200, self._load_drive_usage)
         self.root.after(2500, self._check_updates_async)
-        self.root.after(2600, self._apply_keying_all)
         self._drain()
         self._log("session started")
 
@@ -753,57 +750,6 @@ class App:
                             border_color=LINE, corner_radius=12, **kw)
 
     # ---------------------------------------------------------- orbital layer
-    def _keyed(self, widget):
-        """Paint a container in the colorkey color and make it transparent
-        over the backdrop canvas (Windows only, silent fallback)."""
-        if not sys.platform.startswith("win"):
-            return
-        try:
-            if isinstance(widget, tk.Canvas):
-                widget.configure(bg=WS_KEY)
-            else:
-                widget.configure(fg_color=WS_KEY)
-        except Exception:
-            pass
-        _colorkey_widget(widget, WS_KEY)
-
-    def _defer_key(self, widget):
-        """Record a container to colorkey once the window is mapped."""
-        self._pending_key.append(widget)
-
-    def _apply_keying_all(self):
-        if self._closed:
-            return
-        for wdg in list(getattr(self, "_pending_key", [])):
-            try:
-                if hasattr(wdg, "_parent_canvas"):
-                    self._keyed_scroll(wdg)
-                else:
-                    self._keyed(wdg)
-            except Exception:
-                pass
-        self._pending_key = []
-        for page in list(getattr(self, "pages", {}).values()):
-            try:
-                self._keyed(page)
-            except Exception:
-                pass
-
-    def _keyed_scroll(self, scroll):
-        self._keyed(scroll)
-        for attr in ("_parent_canvas", "_scrollable_frame", "_parent_frame"):
-            inner = getattr(scroll, attr, None)
-            if inner is not None:
-                self._keyed(inner)
-        canvas = getattr(scroll, "_parent_canvas", None)
-        if canvas is not None:
-            try:
-                for child in canvas.winfo_children():
-                    self._keyed(child)
-            except Exception:
-                pass
-        return getattr(scroll, "_parent_canvas", scroll)
-
     def _on_bg_resize(self, event):
         if event.widget is not self.bg_canvas or event.width < 80:
             return
@@ -975,10 +921,7 @@ class App:
         self.clean_btn.configure(state="disabled")
         self._scanned = False
         self._update_selinfo()
-        self._defer_key(body)
-        self._defer_key(bar)
         self._page_scrollers["clean"] = getattr(scroll, "_parent_canvas", scroll)
-        self._defer_key(scroll)
 
     def _breakdown_groups(self):
         rest = [c.key for c in self.clean_cats
@@ -1280,10 +1223,7 @@ class App:
         self.mem_status.pack(side="left")
 
         self._mem_refresh()
-        self._defer_key(body)
-        self._defer_key(bar)
         self._page_scrollers["memory"] = getattr(scroll, "_parent_canvas", scroll)
-        self._defer_key(scroll)
 
     def _draw_gauge(self, pct_text, fraction):
         if getattr(self, "gauge", None) is None:
@@ -1468,9 +1408,7 @@ class App:
         self.settings_state.pack(fill="x", pady=(6, 0))
 
         self._refresh_settings_ui()
-        self._defer_key(body)
         self._page_scrollers["settings"] = getattr(scroll, "_parent_canvas", scroll)
-        self._defer_key(scroll)
 
     def _build_disk(self):
         page = ctk.CTkFrame(self.content, fg_color="transparent", corner_radius=0)
@@ -1539,9 +1477,7 @@ class App:
         self.big_note.pack(fill="x", padx=16, pady=(4, 12))
 
         self._refresh_disk_ui()
-        self._defer_key(body)
         self._page_scrollers["disk"] = getattr(scroll, "_parent_canvas", scroll)
-        self._defer_key(scroll)
 
     def _section_label(self, parent, text):
         wrap = ctk.CTkFrame(parent, fg_color="transparent")
@@ -2320,9 +2256,7 @@ class App:
         for line in self.cfg.get("history") or []:
             self._append_log(line)
         self._set_log_view("timeline")
-        self._defer_key(body)
         self._page_scrollers["log"] = getattr(self.log_timeline, "_parent_canvas", self.log_timeline)
-        self._defer_key(self.log_timeline)
 
     def _set_log_view(self, mode):
         self._log_view = mode
