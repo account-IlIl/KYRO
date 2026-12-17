@@ -1,4 +1,4 @@
-"""Obsidian theme tokens for KYRO. Matte black, graphite, silver, white."""
+"""Theme tokens for KYRO. Matte black, graphite, silver, white."""
 
 BG = "#09090B"
 SIDEBAR = "#101012"
@@ -16,7 +16,7 @@ SUCCESS = "#86C9A2"
 WARNING = "#E8C17A"
 ERROR = "#F28B8B"
 
-# Orbital material tokens (backdrop fallback + dense list surface)
+# Backdrop tokens (backdrop fallback + dense list surface)
 BACKDROP_FALLBACK = BG
 MATERIAL_SURFACE = "#151518"
 MATERIAL_HIGHLIGHT = "#222225"

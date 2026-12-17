@@ -157,7 +157,7 @@ shows the JSON file.
 ## GUI
 
 Five pages — **Cleaner**, **Memory**, **Disk**, **Log**, **Settings** — in
-the Obsidian shell: compact header, sidebar navigation with outline icons,
+the sidebar shell: compact header, sidebar navigation with outline icons,
 and a status footer. A first-run welcome dialog sets the two background
 defaults (start with Windows, close to tray); both can be changed later in
 Settings. Closing the window hides KYRO to the **system tray** by default
@@ -188,7 +188,7 @@ kyro-cleaner/                       <- the app + download site
   src/assets/app/                   <- the desktop app (real product)
     kyro.py                         entry point: dependency check -> UI
     kyro_ui.py                      CustomTkinter shell: sidebar, five pages, dialogs
-    kyro_theme.py                   Obsidian design tokens
+    kyro_theme.py                   design tokens
     kyro_cleaner.py                 cleaner backend, large-file scan, defrag helpers
     kyro_memory.py                  memory trimmer: working sets, standby, file cache
     kyro_settings.py                JSON config, startup registry, drive list

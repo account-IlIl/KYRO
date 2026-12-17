@@ -8,8 +8,8 @@ datas = [('bg_head.png', '.'), ('logo_260.png', '.'), ('splash_bg.png', '.'),
          ('logo_66.png', '.'), ('logo_96.png', '.'), ('logo_32.png', '.'),
          ('kyro.ico', '.')]
 datas += [(p, '.') for p in glob.glob('icon_*.png')]
-datas += [(p, '.') for p in ('bg_orbital_wide.png', 'bg_orbital_tall.png',
-                             'bg_orbital_sq.png') if os.path.exists(p)]
+datas += [(p, '.') for p in ('bg_backdrop_wide.png', 'bg_backdrop_tall.png',
+                             'bg_backdrop_sq.png') if os.path.exists(p)]
 datas += collect_data_files('customtkinter')
 
 

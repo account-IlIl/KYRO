@@ -1,4 +1,4 @@
-"""KYRO - Obsidian shell for CustomTkinter.
+"""KYRO - CustomTkinter shell for CustomTkinter.
 
 Tokens live in kyro_theme.py. Backend modules stay untouched; this file
 only builds widgets over them.
@@ -42,7 +42,7 @@ LOG_LINES = 400          # widget keeps the last N lines, not the whole day
 LOG_TIMELINE_ROWS = 120  # timeline shows the newest N entries, rest in Raw
 BIG_SCAN_SECONDS = 25    # large-file walk is time-boxed; disk stays responsive
 
-# Obsidian palette (legacy names kept so existing widgets recolor in place)
+# Palette (legacy names kept so existing widgets recolor in place)
 INK = theme.BG
 SURFACE = theme.SURFACE
 SURFACE_ALT = theme.SIDEBAR
@@ -646,7 +646,7 @@ class App:
         repo_lbl.bind("<Button-1>", lambda _: self._open_repo())
         repo_lbl.bind("<Enter>", lambda _: repo_lbl.configure(text_color=TEXT))
         repo_lbl.bind("<Leave>", lambda _: repo_lbl.configure(text_color=MUTED))
-        ctk.CTkLabel(inner, text="Made by Synth", font=SMALL,
+        ctk.CTkLabel(inner, text="Made by ox0n", font=SMALL,
                      text_color=MUTED, anchor="w").pack(fill="x", pady=(2, 0))
 
         self.content = ctk.CTkFrame(body, fg_color="transparent",
@@ -749,7 +749,7 @@ class App:
         return ctk.CTkFrame(master, fg_color=SURFACE, border_width=1,
                             border_color=LINE, corner_radius=12, **kw)
 
-    # ---------------------------------------------------------- orbital layer
+    # ---------------------------------------------------------- backdrop layer
     def _on_bg_resize(self, event):
         if event.widget is not self.bg_canvas or event.width < 80:
             return
@@ -771,7 +771,7 @@ class App:
                 and abs(w - self._bg_size[0]) < 25
                 and abs(h - self._bg_size[1]) < 25):
             return
-        img = cover(photo("bg_orbital_%s.png" % bucket), w, h)
+        img = cover(photo("bg_backdrop_%s.png" % bucket), w, h)
         if img is None:
             return
         try:
@@ -1389,7 +1389,7 @@ class App:
         ctk.CTkLabel(card, text="ABOUT", font=_f(10, True), anchor="w",
                      text_color=TEXT).pack(fill="x", padx=16, pady=(12, 0))
         ctk.CTkLabel(card, text="KYRO %s — free and open-source PC cleaner "
-                     "by Synth.\nMIT License." % VERSION,
+                     "by ox0n.\nMIT License." % VERSION,
                      font=TINY, text_color=MUTED, anchor="w",
                      justify="left").pack(fill="x", padx=16, pady=(2, 0))
         repo_lbl = ctk.CTkLabel(card, text="github.com/account-IlIl/KYRO",
@@ -1399,7 +1399,7 @@ class App:
         repo_lbl.bind("<Button-1>", lambda _: self._open_repo())
         repo_lbl.bind("<Enter>", lambda _: repo_lbl.configure(text_color=TEXT))
         repo_lbl.bind("<Leave>", lambda _: repo_lbl.configure(text_color=MUTED))
-        ctk.CTkLabel(card, text="Made by Synth", font=TINY,
+        ctk.CTkLabel(card, text="Made by ox0n", font=TINY,
                      text_color=MUTED, anchor="w").pack(
             fill="x", padx=16, pady=(4, 12))
 

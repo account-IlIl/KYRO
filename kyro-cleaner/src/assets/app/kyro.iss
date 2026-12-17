@@ -5,7 +5,7 @@
 
 #define MyAppName "KYRO Cleaner"
 #define MyAppVersion "1.2.0"
-#define MyAppPublisher "Synth"
+#define MyAppPublisher "ox0n"
 #define MyAppExeName "KYRO Cleaner.exe"
 
 [Setup]

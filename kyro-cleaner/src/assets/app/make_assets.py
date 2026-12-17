@@ -102,7 +102,7 @@ def plain(name, size):
         os.path.join(HERE, name), optimize=True)
 
 
-def orbital():
+def backdrop():
     """Brushed-graphite backdrop with sweeping silver arcs (build only)."""
     import random
 
@@ -142,12 +142,12 @@ def orbital():
     # dim so highlights sit behind readable labels
     dark = Image.new("RGBA", (W, H), (0, 0, 0, 38))
     img.alpha_composite(dark)
-    img.convert("RGB").save(os.path.join(HERE, "bg_orbital_source.png"),
+    img.convert("RGB").save(os.path.join(HERE, "bg_backdrop_source.png"),
                             optimize=True)
     for name, size, centering in (
-            ("bg_orbital_wide.png", (2200, 1350), (0.62, 0.58)),
-            ("bg_orbital_tall.png", (1250, 1500), (0.72, 0.58)),
-            ("bg_orbital_sq.png", (1500, 1500), (0.58, 0.62))):
+            ("bg_backdrop_wide.png", (2200, 1350), (0.62, 0.58)),
+            ("bg_backdrop_tall.png", (1250, 1500), (0.72, 0.58)),
+            ("bg_backdrop_sq.png", (1500, 1500), (0.58, 0.62))):
         ImageOps.fit(img, size, Image.Resampling.LANCZOS,
                      centering=centering).convert("RGB").save(
             os.path.join(HERE, name), optimize=True)
@@ -222,5 +222,5 @@ if __name__ == "__main__":
     plain("logo_32.png", (32, 32))
     icon()
     nav_icons()
-    orbital()
+    backdrop()
     print("assets written to", HERE)
