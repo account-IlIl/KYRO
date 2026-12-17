@@ -816,14 +816,15 @@ class App:
             self.clean_size_lbls[cat.key] = size
             Tooltip(cb, cat.desc)
 
+        self.clean_status = ctk.CTkLabel(body, text="press SCAN to measure", font=TINY,
+                                         text_color=MUTED, anchor="w")
+        self.clean_status.pack(fill="x", pady=(8, 0))
+
         bar = ctk.CTkFrame(body, fg_color="transparent")
-        bar.pack(fill="x", pady=(12, 0))
+        bar.pack(fill="x", pady=(8, 0))
         self.clean_selinfo = ctk.CTkLabel(bar, text="", font=SMALL,
                                           text_color=MUTED, anchor="w")
         self.clean_selinfo.pack(side="left")
-        self.clean_status = ctk.CTkLabel(bar, text="press SCAN to measure", font=TINY,
-                                         text_color=MUTED, anchor="w")
-        self.clean_status.pack(side="left", padx=(14, 0))
         self.clean_btn = self._button(bar, "Clean selected", self._clean_run,
                                       primary=True, width=150, height=38)
         self.clean_btn.pack(side="right")
@@ -833,9 +834,9 @@ class App:
 
         self.admin_link = None
         if not self.admin:
-            self.admin_link = self._button(bar, "RUN AS ADMIN", self._run_as_admin,
-                                           width=150, height=38)
-            self.admin_link.pack(side="right", padx=(0, 10))
+            self.admin_link = self._button(bar, "Run as admin", self._run_as_admin,
+                                           width=160, height=38)
+            self.admin_link.pack(side="right", padx=(12, 0))
         self.clean_btn.configure(state="disabled")
         self._scanned = False
         self._update_selinfo()
