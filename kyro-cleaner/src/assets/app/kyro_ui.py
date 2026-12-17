@@ -164,13 +164,19 @@ def locale_date(now=None):
 
 
 def _dark_titlebar(root):
-    """Ask DWM for the dark caption CTheme uses (Win10 1809+ / Win11)."""
+    """Ask DWM for the dark caption (Win10 1809+ / Win11). Works for the
+    main CTk root (whose winfo_id is a child frame) and plain Toplevels."""
     if not sys.platform.startswith("win"):
         return
     try:
         import ctypes
         root.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        u32 = ctypes.windll.user32
+        wid = root.winfo_id()
+        if isinstance(root, tk.Toplevel):
+            hwnd = wid
+        else:
+            hwnd = u32.GetParent(wid) or wid
         on = ctypes.c_int(1)
         for attr in (20, 19):
             ctypes.windll.dwmapi.DwmSetWindowAttribute(
@@ -612,7 +618,8 @@ class App:
             btn.pack(fill="x", pady=2)
             self.tab_btns[key] = btn
 
-        ctk.CTkFrame(inner, fg_color="transparent").pack(fill="both", expand=True)
+        ctk.CTkFrame(inner, fg_color="transparent", height=1).pack(
+            fill="both", expand=True)
 
         self.foot_link = self._button(inner, "SUPPORT", self._open_site,
                                       height=36)
@@ -828,7 +835,7 @@ class App:
         self.clean_btn = self._button(bar, "Clean selected", self._clean_run,
                                       primary=True, width=150, height=38)
         self.clean_btn.pack(side="right")
-        self.scan_btn = self._button(bar, "Scan", self._clean_scan, width=104,
+        self.scan_btn = self._button(bar, "Scan", self._clean_scan, width=112,
                                      height=38)
         self.scan_btn.pack(side="right", padx=(6, 0))
 
@@ -897,10 +904,9 @@ class App:
         if len(sel) == 0:
             text = "Nothing selected"
         elif getattr(self, "_scanned", False):
-            text = "%d categories selected · about %s selected" % (
-                len(sel), cleaner.human(est))
+            text = "%d selected \u00b7 ~%s" % (len(sel), cleaner.human(est))
         else:
-            text = "%d categories selected" % len(sel)
+            text = "%d selected" % len(sel)
         try:
             self.clean_selinfo.configure(text=text)
             if not self._busy and getattr(self, "_scanned", False) and sel:
@@ -1114,7 +1120,7 @@ class App:
                 fill="x", padx=18, pady=(0, 3))
         self.mem_note = ctk.CTkLabel(
             card, text="", font=TINY, text_color=MUTED, anchor="w",
-            justify="left", wraplength=900)
+            justify="left", wraplength=620)
         self.mem_note.pack(fill="x", padx=18, pady=(10, 4))
         ctk.CTkLabel(
             card, text="Windows manages memory automatically; manual trimming "
@@ -1122,7 +1128,7 @@ class App:
                        "does not always mean a faster PC. Protected processes "
                        "cannot be opened and are skipped.",
             font=TINY, text_color=MUTED, anchor="w", justify="left",
-            wraplength=900).pack(fill="x", padx=18, pady=(0, 14))
+            wraplength=620).pack(fill="x", padx=18, pady=(0, 14))
 
         bar = ctk.CTkFrame(body, fg_color="transparent")
         bar.pack(fill="x", pady=(12, 0))
@@ -1130,7 +1136,7 @@ class App:
                                     primary=True, width=160, height=38)
         self.mem_btn.pack(side="right")
         self.mem_refresh_btn = self._button(bar, "Refresh", self._mem_refresh,
-                                            width=110, height=38)
+                                            width=118, height=38)
         self.mem_refresh_btn.pack(side="right", padx=(6, 0))
         self.mem_status = ctk.CTkLabel(bar, text="ready", font=TINY,
                                        text_color=MUTED, anchor="w",
@@ -1252,7 +1258,8 @@ class App:
         self.startup_switch.pack(side="right")
         self.startup_note = ctk.CTkLabel(
             card, text="Logon task with highest privileges.",
-            font=TINY, text_color=MUTED, anchor="w")
+            font=TINY, text_color=MUTED, anchor="w", justify="left",
+            wraplength=640)
         self.startup_note.pack(fill="x", padx=16, pady=(2, 8))
 
         # tray
@@ -1270,7 +1277,7 @@ class App:
         self.tray_switch.pack(side="right")
         self.tray_note = ctk.CTkLabel(
             card, text="", font=TINY, text_color=MUTED, anchor="w",
-            justify="left", wraplength=1000)
+            justify="left", wraplength=640)
         self.tray_note.pack(fill="x", padx=16, pady=(2, 8))
 
         # updates
@@ -1288,12 +1295,12 @@ class App:
         self.update_switch.pack(side="right")
         self.update_note = ctk.CTkLabel(
             card, text="", font=TINY, text_color=MUTED, anchor="w",
-            justify="left", wraplength=1000)
+            justify="left", wraplength=640)
         self.update_note.pack(fill="x", padx=16, pady=(2, 0))
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(6, 8))
         self.update_check_btn = self._button(row, "CHECK NOW", self._check_now,
-                                             width=110, height=34)
+                                             width=124, height=34)
         self.update_check_btn.pack(side="left")
 
         # about
@@ -1350,13 +1357,13 @@ class App:
             command=self._on_disk_change)
         self.disk_menu.pack(side="left")
         self.disk_refresh = self._button(row, "Refresh", self._refresh_drives,
-                                         width=100, height=38)
+                                         width=112, height=38)
         self.disk_refresh.pack(side="left", padx=(6, 0))
         self.disk_scan_btn = self._button(row, "Scan disk", self._scan_disk,
-                                          width=124, height=38)
+                                          width=134, height=38)
         self.disk_scan_btn.pack(side="right")
         self.disk_opt_btn = self._button(row, "Optimize", self._optimize_click,
-                                         width=118, height=38)
+                                         width=128, height=38)
         self.disk_opt_btn.pack(side="right", padx=(0, 6))
         self.disk_stats = ctk.CTkLabel(card, text="", font=MONO,
                                        text_color=SOFT, anchor="w")
@@ -1367,7 +1374,7 @@ class App:
         self.disk_bar.pack(fill="x", padx=16, pady=(6, 0))
         self.disk_result = ctk.CTkLabel(card, text="", font=TINY,
                                         text_color=MUTED, anchor="w",
-                                        justify="left", wraplength=900)
+                                        justify="left", wraplength=620)
         self.disk_result.pack(fill="x", padx=16, pady=(6, 12))
 
         card = self._card(scroll)
@@ -1385,7 +1392,7 @@ class App:
         self.big_note = ctk.CTkLabel(
             card, text="scan disk to list the biggest files and folders",
             font=TINY, text_color=MUTED, anchor="w", justify="left",
-            wraplength=900)
+            wraplength=620)
         self.big_note.pack(fill="x", padx=16, pady=(4, 12))
 
         self._refresh_disk_ui()
@@ -1594,7 +1601,7 @@ class App:
                 return
             except Exception:
                 self._update_dialog = None
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         self._update_dialog = win
         win.configure(bg=LINE)
         win.title("KYRO update available")
@@ -1604,11 +1611,11 @@ class App:
             self.root.update_idletasks()
             rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
             rw, rh = self.root.winfo_width(), self.root.winfo_height()
-            x = max(0, rx + (rw - 560) // 2)
-            y = max(0, ry + (rh - 330) // 2)
-            win.geometry("560x330+%d+%d" % (x, y))
+            x = max(0, rx + (rw - 660) // 2)
+            y = max(0, ry + (rh - 340) // 2)
+            win.geometry("660x340+%d+%d" % (x, y))
         except Exception:
-            win.geometry("560x330")
+            win.geometry("660x340")
 
         outer = tk.Frame(win, bg=LINE)
         outer.pack(fill="both", expand=True)
@@ -1663,13 +1670,13 @@ class App:
         primary = self._button(
             btns, primary_text,
             lambda: self._start_update_download(info, mode),
-            primary=True, width=180, height=38)
+            primary=True, width=176, height=38)
         primary.pack(side="left")
         buttons.append(primary)
         if installed and frozen:
             alt = self._button(btns, "Portable EXE instead",
                                lambda: self._start_update_download(info, "portable"),
-                               width=190, height=38)
+                               width=184, height=38)
             alt.pack(side="left", padx=(6, 0))
             buttons.append(alt)
 
@@ -1679,16 +1686,17 @@ class App:
             close_dialog()
 
         skip_btn = self._button(btns, "Skip this version", skip,
-                                width=140, height=38)
+                                width=132, height=38)
         skip_btn.pack(side="left", padx=(6, 0))
         buttons.append(skip_btn)
         later_btn = self._button(btns, "Later", lambda: close_dialog(cancel=True),
-                                 width=90, height=38)
+                                 width=80, height=38)
         later_btn.pack(side="right")
         buttons.append(later_btn)
         self._update_buttons = buttons
         win.protocol("WM_DELETE_WINDOW", lambda: close_dialog(cancel=True))
         win.lift()
+        win.after(80, lambda: _dark_titlebar(win))
         try:
             win.focus_force()
         except Exception:
@@ -1934,15 +1942,21 @@ class App:
             path, cleaner.human(total), files))
 
     def _fill_big(self, big):
+        def _fit(text, limit=96):
+            if len(text) <= limit:
+                return text
+            head = (limit - 1) // 2
+            return text[:head] + "\u2026" + text[-(limit - head - 1):]
+
         files_top, dirs_top, scanned, truncated = big
         for i, btn in enumerate(self.big_file_btns):
             if i < len(files_top):
                 size, fp = files_top[i]
                 btn._target = fp
                 btn.configure(
-                    text="%8s   %s   -   %s" % (
+                    text=_fit("%8s   %s   -   %s" % (
                         cleaner.human(size), os.path.basename(fp),
-                        os.path.dirname(fp)),
+                        os.path.dirname(fp))),
                     text_color=SOFT)
                 if not btn.winfo_manager():
                     btn.pack(fill="x")
@@ -1955,7 +1969,7 @@ class App:
             if i < len(dirs_top):
                 size, fp = dirs_top[i]
                 btn._target = fp
-                btn.configure(text="%8s   %s" % (cleaner.human(size), fp),
+                btn.configure(text=_fit("%8s   %s" % (cleaner.human(size), fp)),
                               text_color=SOFT)
                 if not btn.winfo_manager():
                     btn.pack(fill="x")
@@ -2152,10 +2166,10 @@ class App:
 
         bar = ctk.CTkFrame(body, fg_color="transparent")
         bar.pack(fill="x", pady=(10, 0))
-        self._button(bar, "Clear log", self._clear_log, width=124, height=38).pack(
+        self._button(bar, "Clear log", self._clear_log, width=132, height=38).pack(
             side="left")
         self._button(bar, "Open settings folder", self._open_settings_dir,
-                     width=190, height=38).pack(side="left", padx=(8, 0))
+                     width=204, height=38).pack(side="left", padx=(8, 0))
 
         for line in self.cfg.get("history") or []:
             self._append_log(line)
@@ -2218,7 +2232,7 @@ class App:
         ctk.CTkLabel(row, text=timestr, font=TINY, text_color=MUTED,
                      anchor="w", width=74).pack(side="left")
         ctk.CTkLabel(row, text=msg, font=SMALL, text_color=SOFT, anchor="w",
-                     justify="left", wraplength=760).pack(
+                     justify="left", wraplength=600).pack(
             side="left", fill="x", expand=True)
         self._log_rows.append(row)
         while len(self._log_rows) > LOG_TIMELINE_ROWS:
