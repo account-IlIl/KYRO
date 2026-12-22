@@ -161,9 +161,11 @@ def icon():
                     (128, 128), (256, 256)])
 
 
-def _sparkle(d, c):
-    d.polygon([(40, 6), (48, 32), (74, 40), (48, 48), (40, 74), (32, 48),
-               (6, 40), (32, 32)], outline=c, width=4)
+def _broom(d, c):
+    d.line([(60, 8), (36, 32)], fill=c, width=5)
+    d.polygon([(36, 32), (50, 46), (32, 72), (12, 58)], outline=c, width=4)
+    d.line([(35, 46), (23, 63)], fill=c, width=4)
+    d.line([(41, 50), (29, 67)], fill=c, width=4)
 
 
 def _chip(d, c):
@@ -203,7 +205,7 @@ def nav_icons():
     """16-20px outline nav icons in muted and bright variants."""
     muted = (133, 133, 142, 255)
     bright = (250, 250, 250, 255)
-    for name, fn in (("cleaner", _sparkle), ("memory", _chip),
+    for name, fn in (("cleaner", _broom), ("memory", _chip),
                      ("disk", _disk), ("log", _clock), ("settings", _gear)):
         for suffix, color in (("", muted), ("_on", bright)):
             img = Image.new("RGBA", (80, 80), (0, 0, 0, 0))

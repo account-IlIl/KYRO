@@ -307,9 +307,9 @@ class Splash:
         else:
             self._logo_photo = self._mark(cx, 196)
             if self._logo_photo is None:
-                self.c.create_text(cx, 196, text="K Y R O", fill=TEXT,
+                self.c.create_text(cx, 196, text="KYRO", fill=TEXT,
                                    font=_f(46, True, mono=True))
-            self.c.create_text(cx, 350, text="S Y S T E M   C L E A N E R",
+            self.c.create_text(cx, 350, text="System cleaner",
                                fill=MUTED, font=_f(12, True))
             self.c.create_line(cx - 150, 376, cx + 150, 376, fill=LINE)
             self.c.create_line(self.bar_x0, self.bar_y, self.bar_x1, self.bar_y,
@@ -400,31 +400,31 @@ class Welcome:
         shell.pack(fill="both", expand=True, padx=1, pady=1)
 
         head = ctk.CTkFrame(shell, fg_color="transparent")
-        head.pack(fill="x", padx=26, pady=(22, 0))
+        head.pack(fill="x", padx=24, pady=(24, 0))
         self._mark = photo("logo_66.png")
         if self._mark is not None:
             tk.Label(head, image=self._mark, bg=SURFACE, bd=0).pack(side="left")
         col = ctk.CTkFrame(head, fg_color="transparent")
         col.pack(side="left", padx=(14, 0))
-        ctk.CTkLabel(col, text="WELCOME TO KYRO", font=_f(18, True, mono=True),
+        ctk.CTkLabel(col, text="Before you start", font=_f(18, True, mono=True),
                      text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(col, text="Two defaults keep it cleaning in the background.",
+        ctk.CTkLabel(col, text="Two defaults keep it cleaning in the background",
                      font=TINY, text_color=MUTED).pack(anchor="w", pady=(2, 0))
 
         ctk.CTkFrame(shell, height=1, fg_color=LINE, corner_radius=0).pack(
-            fill="x", padx=26, pady=(16, 0))
+            fill="x", padx=24, pady=(16, 0))
 
         body = ctk.CTkFrame(shell, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=26, pady=(10, 0))
+        body.pack(fill="both", expand=True, padx=24, pady=(10, 0))
 
         self.startup_var = tk.BooleanVar(value=bool(startup_on) and self.admin)
         startup_note = ("KYRO registers an admin logon task, so it opens at "
                         "sign-in without a UAC prompt, ready to scan and clean "
                         "when you ask.")
         if not self.admin:
-            startup_note = ("Needs admin. Press RUN AS ADMIN on the CLEANER tab, then "
-                            "turn it on in SETTINGS.")
-        self._row(body, self.startup_var, "START WITH WINDOWS", startup_note,
+            startup_note = ("Needs admin. Press Run as admin on the Cleaner tab, then "
+                            "turn it on in Settings.")
+        self._row(body, self.startup_var, "Start with Windows", startup_note,
                   self.admin)
 
         self.tray_var = tk.BooleanVar(value=bool(tray_on) and self.tray_ok)
@@ -433,13 +433,13 @@ class Welcome:
                 "close.")
         if not self.tray_ok:
             note = "Tray support is not available in this build; X quits."
-        self._row(body, self.tray_var, "CLOSE TO TRAY", note, self.tray_ok)
+        self._row(body, self.tray_var, "Close to tray", note, self.tray_ok)
 
         foot = ctk.CTkFrame(shell, fg_color="transparent")
-        foot.pack(side="bottom", fill="x", padx=26, pady=(8, 20))
-        ctk.CTkLabel(foot, text="Both can be changed later in SETTINGS.",
+        foot.pack(side="bottom", fill="x", padx=24, pady=(8, 20))
+        ctk.CTkLabel(foot, text="Both can be changed later in Settings",
                      font=TINY, text_color=MUTED).pack(side="left")
-        ctk.CTkButton(foot, text="CONTINUE", command=self._finish, width=150,
+        ctk.CTkButton(foot, text="Continue", command=self._finish, width=150,
                       height=44, corner_radius=8, fg_color=WHITE,
                       hover_color="#dedee4", text_color=INK,
                       font=_f(10, True)).pack(side="right")
@@ -585,7 +585,7 @@ class App:
                      text_color=MUTED).pack(side="left", padx=(6, 0))
         right = ctk.CTkFrame(head, fg_color="transparent")
         right.pack(side="right", padx=16, pady=8)
-        self.status_lbl = ctk.CTkLabel(right, text="READY",
+        self.status_lbl = ctk.CTkLabel(right, text="Ready",
                                        font=_f(11, True, mono=True),
                                        text_color=TEXT, anchor="e")
         self.status_lbl.pack(anchor="e")
@@ -608,15 +608,16 @@ class App:
             side="left", fill="y")
         inner = ctk.CTkFrame(side, fg_color="transparent")
         inner.pack(fill="both", expand=True, padx=12, pady=14)
-        ctk.CTkLabel(inner, text="WORKSPACE", font=_f(9, True),
+        ctk.CTkLabel(inner, text="Workspace", font=_f(9),
                      text_color=MUTED, anchor="w").pack(fill="x", pady=(0, 8))
 
         self._nav_icons = {}
         for key, label in (("clean", "Cleaner"), ("memory", "Memory"),
                            ("disk", "Disk"), ("log", "Log"),
                            ("settings", "Settings")):
-            muted = photo("icon_%s.png" % key)
-            bright = photo("icon_%s_on.png" % key)
+            icon_key = "cleaner" if key == "clean" else key
+            muted = photo("icon_%s.png" % icon_key)
+            bright = photo("icon_%s_on.png" % icon_key)
             self._nav_icons[key] = (muted, bright)
             kw = {}
             if muted is not None:
@@ -633,7 +634,7 @@ class App:
         ctk.CTkFrame(inner, fg_color="transparent", height=1).pack(
             fill="both", expand=True)
 
-        self.foot_link = self._button(inner, "SUPPORT", self._open_site,
+        self.foot_link = self._button(inner, "Support", self._open_site,
                                       height=36)
         self.foot_link.pack(fill="x", pady=(0, 10))
         self.admin_lbl = ctk.CTkLabel(
@@ -721,7 +722,7 @@ class App:
             if sub is not None:
                 self.status_sub_lbl.configure(text=sub)
             self.foot_status.configure(
-                text="System ready" if main == "READY" else main)
+                text="System ready" if main == "Ready" else main)
         except Exception:
             pass
 
@@ -802,7 +803,7 @@ class App:
         self.pages["clean"] = page
         body = ctk.CTkFrame(page, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
-        self._page_head(body, "System cleaner", "Reclaim space. Stay in control.")
+        self._page_head(body, "System cleaner", "Cached files in fixed locations on this PC")
 
         scroll = ctk.CTkScrollableFrame(
             body, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
@@ -823,8 +824,8 @@ class App:
             lbl.pack(anchor="w", padx=16, pady=(2, 0))
             return c, lbl
 
-        c1, self.stat_bytes = stat2("RECLAIMABLE SPACE")
-        c2, self.stat_files = stat2("FILES DETECTED")
+        c1, self.stat_bytes = stat2("Reclaimable space")
+        c2, self.stat_files = stat2("Files detected")
         c2.pack_configure(padx=(6, 0))
         self.stat_lastline = ctk.CTkLabel(
             c1, text="Last run: never", font=TINY,
@@ -840,7 +841,7 @@ class App:
         card.pack(fill="x", pady=(12, 0))
         inner = ctk.CTkFrame(card, fg_color="transparent")
         inner.pack(fill="x", padx=16, pady=14)
-        ctk.CTkLabel(inner, text="SPACE BREAKDOWN", font=_f(9, True),
+        ctk.CTkLabel(inner, text="Space breakdown", font=_f(9),
                      text_color=MUTED, anchor="w").pack(anchor="w")
         self.break_canvas = tk.Canvas(inner, height=14, bg=SURFACE,
                                       highlightthickness=0, bd=0)
@@ -896,7 +897,7 @@ class App:
             self.clean_size_lbls[cat.key] = size
             Tooltip(cb, cat.desc)
 
-        self.clean_status = ctk.CTkLabel(body, text="press SCAN to measure", font=TINY,
+        self.clean_status = ctk.CTkLabel(body, text="Press Scan to measure", font=TINY,
                                          fg_color=INK,
                                          text_color=MUTED, anchor="w")
         self.clean_status.pack(fill="x", pady=(8, 0))
@@ -1021,7 +1022,7 @@ class App:
         if self._busy:
             return
         self._busy = True
-        self._set_status("SCANNING", "read-only pass over cache roots")
+        self._set_status("Scanning", "read-only pass over cache roots")
         self.clean_status.configure(text="scanning...", text_color=SOFT)
         self._clean_buttons(False)
 
@@ -1056,10 +1057,10 @@ class App:
         self._busy = False
         self._clean_buttons(True)
         self._update_selinfo()
-        self._set_status("READY", self._idle_sub())
+        self._set_status("Ready", self._idle_sub())
 
     def _idle_sub(self):
-        return ("%s  •  %s" % ("ADMIN" if self.admin else "STANDARD USER",
+        return ("%s  •  %s" % ("Admin" if self.admin else "Standard user",
                                locale_time()))
 
     def _clean_run(self):
@@ -1099,7 +1100,7 @@ class App:
                                    parent=self.root):
             return
         self._busy = True
-        self._set_status("CLEANING", "manual run")
+        self._set_status("Cleaning", "manual run")
         self.clean_status.configure(text="cleaning...", text_color=SOFT)
         self._clean_buttons(False)
 
@@ -1134,7 +1135,7 @@ class App:
         self._log(line)
         self._busy = False
         self._clean_buttons(True)
-        self._set_status("READY", self._idle_sub())
+        self._set_status("Ready", self._idle_sub())
         self.stat_lastline.configure(
             text="Last run: " + locale_date() + "  " + locale_time())
         if holders:
@@ -1156,7 +1157,7 @@ class App:
         body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
         self._page_head(
             body, "Memory manager",
-            "Monitor and manage system memory.")
+            "Monitor and manage system memory")
 
         scroll = ctk.CTkScrollableFrame(
             body, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
@@ -1181,33 +1182,33 @@ class App:
             lbl.pack(fill="x")
             return lbl
 
-        self.mem_total = stat("TOTAL")
-        self.mem_used = stat("IN USE")
-        self.mem_free = stat("AVAILABLE")
+        self.mem_total = stat("Total")
+        self.mem_used = stat("In use")
+        self.mem_free = stat("Available")
 
         card = self._card(scroll)
         card.pack(fill="x", pady=(12, 0))
-        ctk.CTkLabel(card, text="OPERATIONS", font=_f(9, True),
+        ctk.CTkLabel(card, text="Operations", font=_f(9),
                      text_color=MUTED, anchor="w").pack(
-            fill="x", padx=18, pady=(16, 4))
+            fill="x", padx=16, pady=(16, 4))
         for line in (
-                "Trim process working sets (EmptyWorkingSet).",
-                "Purge the standby memory list - admin only (NtSetSystemInformation).",
-                "Flush the system file cache - admin only (SetSystemFileCacheSize)."):
+                "Trim process working sets (EmptyWorkingSet)",
+                "Purge the standby memory list - admin only (NtSetSystemInformation)",
+                "Flush the system file cache - admin only (SetSystemFileCacheSize)"):
             ctk.CTkLabel(card, text=line, font=TINY, text_color=SECONDARY,
                          anchor="w", justify="left").pack(
-                fill="x", padx=18, pady=(0, 3))
+                fill="x", padx=16, pady=(0, 3))
         self.mem_note = ctk.CTkLabel(
             card, text="", font=TINY, text_color=MUTED, anchor="w",
             justify="left", wraplength=620)
-        self.mem_note.pack(fill="x", padx=18, pady=(10, 4))
+        self.mem_note.pack(fill="x", padx=16, pady=(10, 4))
         ctk.CTkLabel(
             card, text="Windows manages memory automatically; manual trimming "
                        "can temporarily reduce performance, and more free RAM "
                        "does not always mean a faster PC. Protected processes "
                        "cannot be opened and are skipped.",
             font=TINY, text_color=MUTED, anchor="w", justify="left",
-            wraplength=620).pack(fill="x", padx=18, pady=(0, 14))
+            wraplength=620).pack(fill="x", padx=16, pady=(0, 14))
 
         bar = ctk.CTkFrame(body, fg_color="transparent")
         bar.pack(fill="x", pady=(12, 0))
@@ -1275,11 +1276,11 @@ class App:
         if self._mem_busy:
             return
         self._mem_busy = True
-        self.mem_btn.configure(state="disabled", text="FREEING...")
+        self.mem_btn.configure(state="disabled", text="Freeing")
         self.mem_refresh_btn.configure(state="disabled")
         self.mem_status.configure(text="trimming working sets ...",
                                   text_color=MUTED)
-        self._set_status("FREEING MEMORY",
+        self._set_status("Freeing memory",
                          "working sets, standby list, file cache")
         self._log("memory pass started")
 
@@ -1307,7 +1308,7 @@ class App:
             line += " - RUN AS ADMIN for standby + file cache"
         self.mem_status.configure(text=line, text_color=GOOD)
         self._log(line)
-        self._set_status("READY", self._idle_sub())
+        self._set_status("Ready", self._idle_sub())
 
     # ---------------------------------------------------------------- settings
     def _build_settings(self):
@@ -1316,7 +1317,7 @@ class App:
         body = ctk.CTkFrame(page, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=28, pady=(14, 12))
         self._page_head(body, "Preferences",
-                        "Startup, tray, updates and about.")
+                        "Startup, tray, updates and about")
 
         scroll = ctk.CTkScrollableFrame(
             body, fg_color="transparent", scrollbar_button_color=SURFACE,
@@ -1328,7 +1329,7 @@ class App:
         card.pack(fill="x", pady=(0, 8))
         top = ctk.CTkFrame(card, fg_color="transparent")
         top.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(top, text="START WITH WINDOWS", font=_f(10, True),
+        ctk.CTkLabel(top, text="Start with Windows", font=_f(10, True),
                      text_color=TEXT).pack(side="left")
         self.startup_var = tk.BooleanVar(value=bool(self.cfg.get("start_with_windows")))
         self.startup_switch = ctk.CTkSwitch(
@@ -1337,7 +1338,7 @@ class App:
             button_color=WHITE, button_hover_color=WHITE, fg_color=RAISED)
         self.startup_switch.pack(side="right")
         self.startup_note = ctk.CTkLabel(
-            card, text="Logon task with highest privileges.",
+            card, text="Logon task with highest privileges",
             font=TINY, text_color=MUTED, anchor="w", justify="left",
             wraplength=640)
         self.startup_note.pack(fill="x", padx=16, pady=(2, 8))
@@ -1347,7 +1348,7 @@ class App:
         card.pack(fill="x", pady=(0, 8))
         top = ctk.CTkFrame(card, fg_color="transparent")
         top.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(top, text="CLOSE TO TRAY", font=_f(10, True),
+        ctk.CTkLabel(top, text="Close to tray", font=_f(10, True),
                      text_color=TEXT).pack(side="left")
         self.tray_var = tk.BooleanVar(value=bool(self.cfg.get("close_to_tray")))
         self.tray_switch = ctk.CTkSwitch(
@@ -1365,7 +1366,7 @@ class App:
         card.pack(fill="x", pady=(0, 8))
         top = ctk.CTkFrame(card, fg_color="transparent")
         top.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(top, text="CHECK FOR UPDATES", font=_f(10, True),
+        ctk.CTkLabel(top, text="Check for updates", font=_f(10, True),
                      text_color=TEXT).pack(side="left")
         self.update_var = tk.BooleanVar(value=bool(self.cfg.get("check_for_updates", True)))
         self.update_switch = ctk.CTkSwitch(
@@ -1379,14 +1380,14 @@ class App:
         self.update_note.pack(fill="x", padx=16, pady=(2, 0))
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(6, 8))
-        self.update_check_btn = self._button(row, "CHECK NOW", self._check_now,
+        self.update_check_btn = self._button(row, "Check now", self._check_now,
                                              width=124, height=34)
         self.update_check_btn.pack(side="left")
 
         # about
         card = self._card(scroll)
         card.pack(fill="x", pady=(0, 8))
-        ctk.CTkLabel(card, text="ABOUT", font=_f(10, True), anchor="w",
+        ctk.CTkLabel(card, text="About", font=_f(10, True), anchor="w",
                      text_color=TEXT).pack(fill="x", padx=16, pady=(12, 0))
         ctk.CTkLabel(card, text="KYRO %s — free and open-source PC cleaner "
                      "by ox0n.\nMIT License." % VERSION,
@@ -1416,7 +1417,7 @@ class App:
         body = ctk.CTkFrame(page, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
         self._page_head(body, "Storage manager",
-                        "Drives, largest files and optimization.")
+                        "Drives, largest files and optimization")
 
         scroll = ctk.CTkScrollableFrame(
             body, fg_color="transparent", scrollbar_button_color=SURFACE_ALT,
@@ -1425,7 +1426,7 @@ class App:
 
         card = self._card(scroll)
         card.pack(fill="x")
-        ctk.CTkLabel(card, text="DRIVE", font=_f(10, True), anchor="w",
+        ctk.CTkLabel(card, text="Drive", font=_f(10, True), anchor="w",
                      text_color=TEXT).pack(fill="x", padx=16, pady=(12, 0))
         row = ctk.CTkFrame(card, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(8, 0))
@@ -1460,12 +1461,12 @@ class App:
 
         card = self._card(scroll)
         card.pack(fill="x", pady=(12, 0))
-        self._section_label(card, "LARGEST FILES")
+        self._section_label(card, "Largest files")
         files_box = ctk.CTkFrame(card, fg_color="transparent")
         files_box.pack(fill="x", padx=12)
         self.big_file_btns = [self._big_row(files_box) for _ in range(8)]
 
-        self._section_label(card, "LARGEST FOLDERS")
+        self._section_label(card, "Largest folders")
         dirs_box = ctk.CTkFrame(card, fg_color="transparent")
         dirs_box.pack(fill="x", padx=12)
         self.big_dir_btns = [self._big_row(dirs_box) for _ in range(6)]
@@ -1482,7 +1483,7 @@ class App:
     def _section_label(self, parent, text):
         wrap = ctk.CTkFrame(parent, fg_color="transparent")
         wrap.pack(fill="x", padx=16, pady=(8, 2))
-        ctk.CTkLabel(wrap, text=text, font=_f(9, True),
+        ctk.CTkLabel(wrap, text=text, font=_f(9),
                      text_color=MUTED, anchor="w").pack(side="left")
         ctk.CTkLabel(wrap, text="click a row to open", font=TINY,
                      text_color=MUTED, anchor="e").pack(side="right")
@@ -1704,7 +1705,7 @@ class App:
         shell = ctk.CTkFrame(outer, fg_color=SURFACE, corner_radius=0)
         shell.pack(fill="both", expand=True, padx=1, pady=1)
         body = ctk.CTkFrame(shell, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=26, pady=(20, 18))
+        body.pack(fill="both", expand=True, padx=24, pady=(20, 18))
 
         ctk.CTkLabel(body, text="KYRO %s -> %s is available" % (VERSION, info.version),
                      font=_f(15, True), text_color=TEXT, anchor="w").pack(fill="x")
@@ -2136,7 +2137,7 @@ class App:
         self.disk_scan_btn.configure(state="disabled")
         self.disk_opt_btn.configure(text="Stop")
         self.disk_result.configure(text="optimizing %s ..." % drive)
-        self._set_status("OPTIMIZING", "%s - Windows defrag /O" % drive)
+        self._set_status("Optimizing", "%s - Windows defrag /O" % drive)
         self._log("disk optimize started on %s" % drive)
 
         def work():
@@ -2199,7 +2200,7 @@ class App:
             self.disk_result.configure(text=line)
         self._log(line)
         self._defrag_cancel = False
-        self._set_status("READY", self._idle_sub())
+        self._set_status("Ready", self._idle_sub())
 
     # ---------------------------------------------------------------- log
     def _build_log(self):
@@ -2208,13 +2209,13 @@ class App:
         body = ctk.CTkFrame(page, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=24, pady=(20, 16))
         self._page_head(body, "Activity history",
-                        "Cleanup, disk, memory and update events.")
+                        "Cleanup, disk, memory and update events")
 
         box = self._card(body)
         box.pack(fill="both", expand=True, pady=(14, 0))
         head = ctk.CTkFrame(box, fg_color="transparent")
         head.pack(fill="x", padx=16, pady=(12, 0))
-        self.log_view_lbl = ctk.CTkLabel(head, text="TIMELINE", font=_f(9, True),
+        self.log_view_lbl = ctk.CTkLabel(head, text="Timeline", font=_f(9),
                                          text_color=MUTED, anchor="w")
         self.log_view_lbl.pack(side="left")
         self.log_btn_raw = self._button(head, "Raw log",
@@ -2259,12 +2260,12 @@ class App:
                 self.log_timeline.pack_forget()
                 self.log_box.pack(fill="both", expand=True, padx=12, pady=(8, 12))
                 self.log_box.see("end")
-                self.log_view_lbl.configure(text="RAW LOG")
+                self.log_view_lbl.configure(text="Raw log")
             else:
                 self.log_box.pack_forget()
                 self.log_timeline.pack(fill="both", expand=True, padx=8,
                                        pady=(8, 12))
-                self.log_view_lbl.configure(text="TIMELINE")
+                self.log_view_lbl.configure(text="Timeline")
             on = theme.SELECTED
             self.log_btn_timeline.configure(fg_color=on if mode == "timeline" else "transparent")
             self.log_btn_raw.configure(fg_color=on if mode == "raw" else "transparent")

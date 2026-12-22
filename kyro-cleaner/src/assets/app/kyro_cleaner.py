@@ -433,7 +433,7 @@ def default_categories():
         temp_roots.append(_expand(r"%SystemRoot%\Temp"))
     temp_roots = list(dict.fromkeys(d for d in temp_roots if d and os.path.isdir(d)))
     cats.append(Category("temp", "Temporary files",
-                         "Windows and app temp files that are safe to clear.",
+                         "Windows and app temp files that are safe to clear",
                          temp_roots))
 
     if not IS_WIN:
@@ -441,7 +441,7 @@ def default_categories():
 
     cats.append(Category("browser", "Browser cache",
                          "Cached web files for Chrome, Edge, Brave, Firefox, Opera and "
-                         "Vivaldi - NOT history, logins or passwords. Close browsers first.",
+                         "Vivaldi - NOT history, logins or passwords. Close browsers first",
                          _glob_dirs([
                              r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Cache",
                              r"%LOCALAPPDATA%\Google\Chrome\User Data\*\Code Cache",
@@ -459,15 +459,15 @@ def default_categories():
                          ])))
 
     cats.append(Category("inetcache", "Windows web cache",
-                         "The system/Internet Explorer web cache (INetCache).",
+                         "The system/Internet Explorer web cache (INetCache)",
                          _glob_dirs([r"%LOCALAPPDATA%\Microsoft\Windows\INetCache"])))
 
     cats.append(Category("thumbs", "Thumbnail & icon cache",
-                         "Explorer's thumbnail and icon databases; Windows rebuilds them.",
+                         "Explorer's thumbnail and icon databases; Windows rebuilds them",
                          _glob_dirs([r"%LOCALAPPDATA%\Microsoft\Windows\Explorer"])))
 
     cats.append(Category("shaders", "GPU shader cache",
-                         "DirectX / NVIDIA / AMD / Intel shader caches; games rebuild them.",
+                         "DirectX / NVIDIA / AMD / Intel shader caches; games rebuild them",
                          _glob_dirs([
                              r"%LOCALAPPDATA%\D3DSCache",
                              r"%LOCALAPPDATA%\NVIDIA\DXCache",
@@ -478,7 +478,7 @@ def default_categories():
                          ])))
 
     cats.append(Category("apps", "App caches",
-                         "Cache folders for Discord, Slack, Teams and the Epic launcher.",
+                         "Cache folders for Discord, Slack, Teams and the Epic launcher",
                          _glob_dirs([
                              r"%APPDATA%\discord\Cache",
                              r"%APPDATA%\discord\Code Cache",
@@ -494,7 +494,7 @@ def default_categories():
                          ])))
 
     cats.append(Category("dumps", "Crash & error dumps",
-                         "Leftover crash dumps and Windows Error Reporting files.",
+                         "Leftover crash dumps and Windows Error Reporting files",
                          _glob_dirs([
                              r"%LOCALAPPDATA%\CrashDumps",
                              r"%LOCALAPPDATA%\Microsoft\Windows\WER",
@@ -504,12 +504,12 @@ def default_categories():
 
     cats.append(Category("update", "Windows Update cache",
                          "Downloaded update files. Windows re-downloads them if needed. "
-                         "Usually needs admin and the Update service may lock files.",
+                         "Usually needs admin and the Update service may lock files",
                          _glob_dirs([r"%SystemRoot%\SoftwareDistribution\Download"]),
                          default=False, admin=True))
 
     cats.append(Category("prefetch", "Prefetch data",
-                         "App launch-prediction data; Windows rebuilds it. Needs admin.",
+                         "App launch-prediction data; Windows rebuilds it. Needs admin",
                          _glob_dirs([r"%SystemRoot%\Prefetch"]),
                          default=False, admin=True))
 
