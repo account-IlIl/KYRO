@@ -2,11 +2,14 @@
 import glob
 import heapq
 import os
+import re
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 IS_WIN = sys.platform.startswith("win")
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
@@ -66,6 +69,69 @@ def iter_files(roots):
                            if _plain_dir(os.path.join(dirpath, d))]
             for fn in files:
                 yield os.path.join(dirpath, fn)
+
+
+# --------------------------------------------------------------------------
+# Sizing: robocopy dry run first, plain walk when that fails
+# --------------------------------------------------------------------------
+# /L lists only, nothing is copied. /XJ keeps junctions out of the walk.
+_ROBO_DEST = r"C:\__kyro_robo_null__"
+_ROBO_FLAGS = ["/L", "/S", "/E", "/XJ", "/BYTES", "/NJH", "/NFL", "/NDL",
+               "/R:0", "/W:0"]
+
+
+def _robocopy_size(path, timeout=120):
+    """(files, bytes) via robocopy, or (-1, -1) when it gives nothing."""
+    kw = {}
+    if IS_WIN:
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        p = subprocess.run(["robocopy", path, _ROBO_DEST] + _ROBO_FLAGS,
+                           capture_output=True, text=True,
+                           timeout=max(1.0, float(timeout)), **kw)
+    except Exception:
+        return -1, -1
+    out = p.stdout or ""
+    fm = re.search(r"Files\s*:\s*(\d+)", out)
+    bm = re.search(r"Bytes\s*:\s*(\d+)", out)
+    if not bm:
+        return -1, -1
+    return (int(fm.group(1)) if fm else 0), int(bm.group(1))
+
+
+def _walk_size(path):
+    count = total = 0
+    for f in iter_files([path]):
+        try:
+            total += os.path.getsize(f)
+            count += 1
+        except OSError:
+            pass
+    return count, total
+
+
+def dir_size(path, timeout=120):
+    """(files, bytes) under one folder. Robocopy on Windows, walk fallback."""
+    if not path or not os.path.isdir(path):
+        return 0, 0
+    if IS_WIN:
+        count, total = _robocopy_size(path, timeout)
+        if total >= 0:
+            return count, total
+    return _walk_size(path)
+
+
+def root_sizes(roots, timeout=120):
+    """(files, bytes) summed over roots, measured in parallel."""
+    roots = [r for r in roots if r and os.path.isdir(r)]
+    if not roots:
+        return 0, 0
+    if len(roots) == 1:
+        return dir_size(roots[0], timeout)
+    # subprocess-bound sizing: threads still get real overlap here
+    with ThreadPoolExecutor(max_workers=min(6, len(roots))) as ex:
+        sized = list(ex.map(lambda p: dir_size(p, timeout), roots))
+    return sum(c for c, _b in sized), sum(b for _c, b in sized)
 
 
 # --------------------------------------------------------------------------
@@ -317,14 +383,7 @@ class Category:
         """Return (count, bytes). Read-only."""
         if self.kind == "recyclebin":
             return recycle_size()
-        count = total = 0
-        for f in iter_files(self.roots):
-            try:
-                total += os.path.getsize(f)
-                count += 1
-            except OSError:
-                pass
-        return count, total
+        return root_sizes(self.roots)
 
     def clean(self, skipped=None):
         """Delete within the known roots only. Return (removed, freed, errors).
@@ -469,18 +528,86 @@ SKIP_DIRS = {"$recycle.bin", "system volume information", "$winreagent",
 MIN_BIG_FILE = 1024 * 1024
 
 
+def _child_dirs(path):
+    out = []
+    try:
+        names = os.listdir(path)
+    except OSError:
+        return out
+    for name in names:
+        if name.lower() in SKIP_DIRS:
+            continue
+        p = os.path.join(path, name)
+        if os.path.isdir(p) and (not IS_WIN or _plain_dir(p)):
+            out.append(p)
+    return out
+
+
+def top_dirs(path, limit=15, workers=6, timeout=60):
+    """Immediate subfolders of `path`, largest first. Sized in parallel."""
+    kids = _child_dirs(path)
+    if not kids:
+        return []
+    with ThreadPoolExecutor(max_workers=min(workers, len(kids))) as ex:
+        sizes = list(ex.map(lambda p: dir_size(p, timeout)[1], kids))
+    return sorted(zip(sizes, kids), reverse=True)[:limit]
+
+
+def _bfs_top_folders(root, folders, deadline):
+    """Drill down three levels, always into the largest folders first.
+
+    Returns (top [(bytes, path)], truncated).
+    """
+    results = []
+    frontier = [root]
+    truncated = False
+    keep = max(folders * 2, 6)
+    for depth in (1, 2, 3):
+        if time.monotonic() >= deadline:
+            truncated = True
+            break
+        kids = []
+        for parent in frontier:
+            kids.extend(_child_dirs(parent))
+        if not kids:
+            break
+        remaining = max(1.0, deadline - time.monotonic())
+        with ThreadPoolExecutor(max_workers=min(6, len(kids))) as ex:
+            sizes = list(ex.map(lambda p: dir_size(p, remaining)[1], kids))
+        measured = sorted(zip(sizes, kids), reverse=True)
+        if depth == 3:
+            results.extend(measured)
+            break
+        frontier = []
+        for size, path in measured[:keep]:
+            if _child_dirs(path):
+                frontier.append(path)
+            else:
+                results.append((size, path))  # leaf folder, record as-is
+        if not frontier:
+            break
+    return sorted(results, reverse=True)[:folders], truncated
+
+
 def big_files(root, seconds=25.0, limit=8, folders=6):
     """Top files and folders under root, capped by `seconds`.
 
-    Returns (top_files, top_folders, files_seen, truncated); folders are
-    aggregated three levels below the root.
+    Folders come from the robocopy drill-down; the largest-files ranking
+    still needs a walk since robocopy cannot rank single files.
+    Returns (top_files, top_folders, files_seen, truncated).
     """
+    start = time.monotonic()
+    budget = max(1.0, float(seconds))
+    deadline = start + budget
+    root = os.path.abspath(root)
+
+    bfs_deadline = start + min(10.0, max(1.0, budget * 0.4))
+    dirs_top, bfs_truncated = _bfs_top_folders(root, folders, bfs_deadline)
+
     top = []
     totals = {}
     scanned = 0
-    truncated = False
-    deadline = time.monotonic() + max(1.0, float(seconds))
-    root = os.path.abspath(root)
+    truncated = bfs_truncated
     for dirpath, dirs, files in os.walk(root, onerror=lambda e: None):
         if time.monotonic() > deadline:
             truncated = True
@@ -509,7 +636,10 @@ def big_files(root, seconds=25.0, limit=8, folders=6):
             elif size > top[0][0]:
                 heapq.heapreplace(top, (size, fp))
     files_top = sorted(top, reverse=True)
-    dirs_top = sorted(((b, p) for p, b in totals.items()), reverse=True)[:folders]
+    if not dirs_top:
+        # drill-down found nothing readable; fall back to walk totals
+        dirs_top = sorted(((b, p) for p, b in totals.items()),
+                          reverse=True)[:folders]
     return files_top, dirs_top, scanned, truncated
 
 

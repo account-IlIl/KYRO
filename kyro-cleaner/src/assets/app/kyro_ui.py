@@ -1989,13 +1989,7 @@ class App:
                         pass
                 if not roots:
                     continue
-                c = b = 0
-                for f in cleaner.iter_files(roots):
-                    try:
-                        b += os.path.getsize(f)
-                        c += 1
-                    except OSError:
-                        pass
+                c, b = cleaner.root_sizes(roots)
                 if b:
                     hits.append((cat.label, b))
                 total += b
