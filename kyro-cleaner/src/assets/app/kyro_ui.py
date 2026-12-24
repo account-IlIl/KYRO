@@ -6,6 +6,7 @@ only builds widgets over them.
 import ctypes
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,7 @@ SECONDARY = theme.SECONDARY
 SOFT = theme.SECONDARY
 GOOD = theme.SUCCESS
 BAD = theme.ERROR
+WARN = theme.WARNING
 WHITE = theme.ACCENT
 ENTRY_BG = theme.SIDEBAR
 
@@ -417,15 +419,12 @@ class Welcome:
         body = ctk.CTkFrame(shell, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=24, pady=(10, 0))
 
-        self.startup_var = tk.BooleanVar(value=bool(startup_on) and self.admin)
-        startup_note = ("KYRO registers an admin logon task, so it opens at "
+        self.startup_var = tk.BooleanVar(value=bool(startup_on))
+        startup_note = ("KYRO registers a standard-privilege logon task, so it opens at "
                         "sign-in without a UAC prompt, ready to scan and clean "
                         "when you ask.")
-        if not self.admin:
-            startup_note = ("Needs admin. Press Run as admin on the Cleaner tab, then "
-                            "turn it on in Settings.")
         self._row(body, self.startup_var, "Start with Windows", startup_note,
-                  self.admin)
+                  True)
 
         self.tray_var = tk.BooleanVar(value=bool(tray_on) and self.tray_ok)
         note = ("The X button hides KYRO to the notification area instead of "
@@ -527,8 +526,14 @@ class App:
 
         self.clean_cats = cleaner.default_categories()
         self.clean_vars = {}
+        self.clean_cbs = {}
         self.clean_size_lbls = {}
         self._clean_last = {}
+        self._pending = {}
+        self._scan_cancel = None
+        # stamp this extraction so a later run can prove leftovers are ours;
+        # opening KYRO never deletes anything on its own
+        cleaner.mark_own_extraction()
 
         self.drives = settings.drive_roots()
         paths = [d["path"] for d in self.drives]
@@ -562,7 +567,6 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(420, self._maybe_welcome)
         self.root.after(1200, self._startup_migrate)
-        self.root.after(1500, self._self_clean)
         self.root.after(200, self._load_drive_usage)
         self.root.after(2500, self._check_updates_async)
         self._drain()
@@ -828,7 +832,7 @@ class App:
         c2, self.stat_files = stat2("Files detected")
         c2.pack_configure(padx=(6, 0))
         self.stat_lastline = ctk.CTkLabel(
-            c1, text="Last run: never", font=TINY,
+            c1, text=self._last_run_text(), font=TINY,
             text_color=MUTED, anchor="w")
         self.stat_lastline.pack(anchor="w", padx=16, pady=(2, 14))
         ctk.CTkLabel(c2, text="%d cleanup categories" % len(self.clean_cats),
@@ -889,6 +893,7 @@ class App:
                                  corner_radius=6,
                                  command=lambda: self._update_selinfo())
             cb.pack(side="left")
+            self.clean_cbs[cat.key] = cb
             if cat.admin and not self.admin:
                 var.set(False)
                 cb.configure(state="disabled")
@@ -1000,8 +1005,22 @@ class App:
         for cat in self.clean_cats:
             if cat.admin and not self.admin:
                 continue
+            if on and cat.kind == "recyclebin":
+                continue  # emptied only through its own confirmation
             self.clean_vars[cat.key].set(on)
         self._update_selinfo()
+
+    def _set_clean_lock(self, locked):
+        bad = {k for k, v in getattr(self, "_pending", {}).items()
+               if v.status != "complete"}
+        for key, cb in getattr(self, "clean_cbs", {}).items():
+            cat = next((c for c in self.clean_cats if c.key == key), None)
+            off = (locked or key in bad
+                   or (cat is not None and cat.admin and not self.admin))
+            try:
+                cb.configure(state="disabled" if off else "normal")
+            except Exception:
+                pass
 
     def _clean_buttons(self, on):
         state = "normal" if on else "disabled"
@@ -1018,46 +1037,177 @@ class App:
             except Exception:
                 pass
 
+    def _cancel_scan(self):
+        if self._scan_cancel is not None:
+            self._scan_cancel.set()
+
     def _clean_scan(self):
         if self._busy:
             return
         self._busy = True
+        self._scan_cancel = threading.Event()
+        cancel = self._scan_cancel
         self._set_status("Scanning", "read-only pass over cache roots")
         self.clean_status.configure(text="scanning...", text_color=SOFT)
         self._clean_buttons(False)
+        self._set_clean_lock(True)
+        try:
+            self.scan_btn.configure(text="Cancel scan",
+                                    command=self._cancel_scan, state="normal")
+        except Exception:
+            pass
 
         def work():
             res, files = {}, 0
+            deadline = time.monotonic() + 180
             for cat in self.clean_cats:
+                if cancel.is_set():
+                    break
                 try:
-                    c, b = cat.scan()
+                    idx = cat.scan_index(cancel=cancel, deadline=deadline)
                 except Exception:
-                    c, b = 0, 0
-                res[cat.key] = (c, b)
-                files += c
-            self._post(lambda: self._clean_scan_done(res, files))
+                    idx = cleaner.IndexResult([], "failed", 1, [])
+                res[cat.key] = idx
+                if idx.status == "complete":
+                    files += len(idx.candidates)
+            self._post(lambda: self._clean_scan_done(res, files, cancel.is_set()))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _clean_scan_done(self, res, files):
-        self._clean_last = res
-        total = 0
-        for cat in self.clean_cats:
-            _c, b = res.get(cat.key, (0, 0))
-            self.clean_size_lbls[cat.key].configure(text=cleaner.human(b))
-            total += b
-        self._last_total = total
-        self._scanned = True
-        self.stat_bytes.configure(text=cleaner.human(total))
-        self.stat_files.configure(text="{:,}".format(files))
-        self._draw_breakdown()
-        self.clean_status.configure(
-            text="scan complete - %s reclaimable - tick what to remove"
-                 % cleaner.human(total), text_color=GOOD)
+    def _failed_index(self):
+        return cleaner.IndexResult([], "failed", 1, [])
+
+    def _clean_scan_done(self, res, files, cancelled=False):
         self._busy = False
+        self._scan_cancel = None
+        try:
+            self.scan_btn.configure(text="Scan", command=self._clean_scan,
+                                    state="normal")
+        except Exception:
+            pass
+        if cancelled:
+            self._pending = {}
+            self._clean_last = {}
+            self._scanned = False
+            for cat in self.clean_cats:
+                self.clean_size_lbls[cat.key].configure(text="-")
+            self.stat_bytes.configure(text="-")
+            self.stat_files.configure(text="-")
+            self._draw_breakdown()
+            self.clean_status.configure(
+                text="scan cancelled - nothing was removed", text_color=BAD)
+            self._set_clean_lock(False)
+            self._clean_buttons(True)
+            self._update_selinfo()
+            self._set_status("Ready", self._idle_sub())
+            return
+        self._pending = res
+        last, total, complete_files, incomplete = {}, 0, 0, []
+        for cat in self.clean_cats:
+            idx = res.get(cat.key) or self._failed_index()
+            if idx.status == "complete":
+                nbytes = sum(c.size for c in idx.candidates)
+                last[cat.key] = (len(idx.candidates), nbytes)
+                total += nbytes
+                complete_files += len(idx.candidates)
+                self.clean_size_lbls[cat.key].configure(text=cleaner.human(nbytes))
+            else:
+                last[cat.key] = (0, 0)
+                incomplete.append(cat.label)
+                if idx.status == "failed":
+                    label = "-"
+                else:
+                    label = (cleaner.human(sum(c.size for c in idx.candidates))
+                             + " (partial)")
+                self.clean_size_lbls[cat.key].configure(text=label)
+                if cat.key in self.clean_vars:
+                    self.clean_vars[cat.key].set(False)
+        self._clean_last = last
+        self._last_total = total
+        self._scanned = bool(complete_files or total or not incomplete)
+        self.stat_bytes.configure(text=cleaner.human(total) if total else "-")
+        self.stat_files.configure(text="{:,}".format(complete_files)
+                                  if complete_files else "-")
+        self._draw_breakdown()
+        if incomplete:
+            self.clean_status.configure(
+                text="scan incomplete - %s not fully readable; rescan before "
+                     "cleaning those" % ", ".join(incomplete),
+                text_color=WARN)
+        elif total or complete_files:
+            self.clean_status.configure(
+                text="scan complete - %s in reviewed files - tick what to remove"
+                     % cleaner.human(total), text_color=GOOD)
+        else:
+            self.clean_status.configure(
+                text="scan complete - nothing eligible found", text_color=GOOD)
+        self._set_clean_lock(False)
         self._clean_buttons(True)
         self._update_selinfo()
         self._set_status("Ready", self._idle_sub())
+
+    def _last_run_text(self):
+        last = self.cfg.get("last_cleanup") if isinstance(self.cfg, dict) else None
+        if not last:
+            return "Last run: never"
+        try:
+            when = datetime.fromtimestamp(int(last["time"])).strftime("%d %b %Y %H:%M")
+            return "Last run: %s \u00b7 %d files \u00b7 %s removed" % (
+                when, int(last.get("files", 0)),
+                cleaner.human(int(last.get("bytes", 0))))
+        except Exception:
+            return "Last run: never"
+
+    def _discard_pending(self, message):
+        self._pending = {}
+        self._clean_last = {}
+        self._scanned = False
+        for cat in self.clean_cats:
+            self.clean_size_lbls[cat.key].configure(text="-")
+        self.stat_bytes.configure(text="-")
+        self.stat_files.configure(text="-")
+        self._draw_breakdown()
+        self.clean_status.configure(text=message, text_color=BAD)
+        self._update_selinfo()
+
+    def _open_recycle_bin(self):
+        try:
+            os.startfile("shell:RecycleBinFolder")
+        except Exception:
+            pass
+
+    def _check_leftovers(self):
+        def work():
+            found = cleaner.find_own_leftovers()
+            self._post(lambda: self._leftovers_found(found))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _leftovers_found(self, found):
+        if self._closed:
+            return
+        from tkinter import messagebox
+        if not found:
+            messagebox.showinfo(
+                "KYRO",
+                "No verified KYRO leftover folders found.\nFolders without "
+                "a KYRO stamp are never touched.",
+                parent=self.root)
+            return
+        total = sum(b for _p, b, _t in found)
+        names = "\n".join("  - " + os.path.basename(p) for p, _b, _t in found)
+        if not messagebox.askyesno(
+                "KYRO",
+                "Verified KYRO leftovers from earlier runs:\n\n%s\n\n%d "
+                "folders, %s total.\n\nRemove them now?"
+                % (names, len(found), cleaner.human(total)),
+                parent=self.root):
+            return
+        removed = cleaner.remove_verified_leftovers([p for p, _b, _t in found])
+        line = "removed %d verified leftover folders (%s)" % (
+            removed, cleaner.human(total))
+        self._log(line)
+        self.settings_state.configure(text=line, text_color=GOOD)
 
     def _idle_sub(self):
         return ("%s  •  %s" % ("Admin" if self.admin else "Standard user",
@@ -1066,78 +1216,158 @@ class App:
     def _clean_run(self):
         if self._busy:
             return
-        sel = [c for c in self.clean_cats
-               if self.clean_vars[c.key].get() and (self.admin or not c.admin)]
-        if not sel:
+        sel_all = [c for c in self.clean_cats
+                   if self.clean_vars[c.key].get()
+                   and (self.admin or not c.admin)]
+        if not sel_all:
             self.clean_status.configure(text="nothing selected", text_color=BAD)
             return
-        force_browsers = False
-        if any(c.key == "browser" for c in sel):
+        # only categories from a complete scan may clean, from that index
+        sel, stale = [], []
+        for c in sel_all:
+            idx = self._pending.get(c.key)
+            if idx is not None and idx.status == "complete":
+                sel.append(c)
+            else:
+                stale.append(c.label)
+        if stale:
+            self.clean_status.configure(
+                text="rescan needed for: %s" % ", ".join(stale), text_color=BAD)
+            return
+        file_sel = [c for c in sel if c.kind != "recyclebin"]
+        recycle_sel = any(c.kind == "recyclebin" for c in sel)
+        from tkinter import messagebox
+        # running browsers are skipped, never force-quit
+        if any(c.key == "browser" for c in file_sel):
             running = cleaner.browser_processes()
             if running:
                 names = ", ".join(sorted({p[2] for p in running}))
-                from tkinter import messagebox
-                if messagebox.askyesno(
+                if not messagebox.askyesno(
                         "KYRO",
-                        "%s is running.\n\nForce-quit it and clean its cache?"
-                        % names, parent=self.root):
-                    force_browsers = True
-                else:
-                    sel = [c for c in sel if c.key != "browser"]
-                    if not sel:
-                        self.clean_status.configure(text="nothing selected",
-                                                    text_color=BAD)
-                        return
-        est = sum(self._clean_last.get(c.key, (0, 0))[1] for c in sel)
-        names = "\n".join("  - " + c.label for c in sel)
-        from tkinter import messagebox
-        extra = ("\n\nRunning browsers will be force-closed first."
-                 if force_browsers else "")
-        if not messagebox.askyesno("KYRO",
-                                   "Delete these now?\n\n%s\n\nAbout %s will be freed. "
-                                   "This cannot be undone.%s" % (names, cleaner.human(est),
-                                                                extra),
-                                   parent=self.root):
-            return
+                        "%s is running. Its cache stays untouched while it runs."
+                        "\n\nClean the other selected categories and skip the "
+                        "%s cache?" % (names, names), parent=self.root):
+                    self._discard_pending(
+                        "clean cancelled - nothing was removed")
+                    return
+                file_sel, skipped_labels = cleaner.skip_running_browsers(
+                    file_sel, running)
+                self._log("skipped while running: " + ", ".join(skipped_labels))
+                self.clean_vars["browser"].set(False)
+        # freeze the reviewed candidates before asking
+        frozen = [(c, list(self._pending[c.key].candidates)) for c in file_sel]
+        recycle_info = cleaner.recycle_drives() if recycle_sel else []
+        if frozen:
+            n_files = sum(len(cands) for _c, cands in frozen)
+            est = sum(cand.size for _c, cands in frozen for cand in cands)
+            names = "\n".join("  - " + c.label for c, _cands in frozen)
+            if not messagebox.askyesno(
+                    "KYRO",
+                    "Remove the reviewed files now?\n\n%s\n\n%d files, %s "
+                    "(logical sizes). Files changed since the scan will be "
+                    "skipped.\nThis cannot be undone."
+                    % (names, n_files, cleaner.human(est)),
+                    parent=self.root):
+                self._discard_pending("clean cancelled - scan again to clean")
+                return
+        if recycle_sel:
+            fresh_items = sum(i for _d, i, _s in recycle_info)
+            fresh_bytes = sum(s for _d, _i, s in recycle_info)
+            drives_txt = ", ".join("%s (%d items, %s)" % (
+                d, i, cleaner.human(s)) for d, i, s in recycle_info) or "no drives"
+            if not messagebox.askyesno(
+                    "KYRO",
+                    "Empty the Recycle Bin now?\n\n%s\n\n%d items, %s.\nThis "
+                    "permanently deletes them and cannot be undone."
+                    % (drives_txt, fresh_items, cleaner.human(fresh_bytes)),
+                    parent=self.root):
+                if messagebox.askyesno(
+                        "KYRO", "Open the Recycle Bin in Explorer instead?",
+                        parent=self.root):
+                    self._open_recycle_bin()
+                self._discard_pending("clean cancelled - nothing was removed")
+                return
+        drives = sorted({os.path.splitdrive(cand.path)[0]
+                         for _c, cands in frozen for cand in cands})
+        drives = [d for d in drives if d]
+        before_free = {}
+        for d in drives:
+            try:
+                before_free[d] = shutil.disk_usage(d + "\\").free
+            except Exception:
+                pass
         self._busy = True
         self._set_status("Cleaning", "manual run")
         self.clean_status.configure(text="cleaning...", text_color=SOFT)
         self._clean_buttons(False)
+        self._set_clean_lock(True)
 
         def work():
-            if force_browsers:
-                killed, failed = cleaner.close_browsers()
-                time.sleep(0.6)  # give the killed processes a moment
-                self._post(lambda k=killed, f=failed: self._log(
-                    "force-closed %d browser processes%s" % (
-                        k, " (%d failed)" % f if f else "")))
             removed = freed = errors = 0
-            skipped = []
-            for c in sel:
+            skipped, reasons = [], {}
+            for c, cands in frozen:
                 try:
-                    r, f, e = c.clean(skipped)
-                    removed += r
-                    freed += f
-                    errors += e
+                    out = c.clean_candidates(cands, skipped)
                 except Exception:
                     errors += 1
+                    continue
+                removed += out["removed"]
+                freed += out["freed"]
+                errors += out["errors"]
+                for _p, r in out["skipped"]:
+                    reasons[r] = reasons.get(r, 0) + 1
+            recycle_state, recycle_removed, recycle_freed = None, 0, 0
+            if recycle_sel:
+                try:
+                    recycle_removed, recycle_freed, _rerr, recycle_state = \
+                        cleaner.empty_recycle()
+                except Exception:
+                    recycle_state = "failed"
             holders = cleaner.file_holders(skipped) if skipped else []
-            self._post(lambda: self._clean_done(removed, freed, errors, "manual",
-                                               holders))
+            deltas = {}
+            for d, before in before_free.items():
+                try:
+                    deltas[d] = shutil.disk_usage(d + "\\").free - before
+                except Exception:
+                    pass
+            self._post(lambda: self._clean_done(
+                removed, freed, errors, reasons, holders, deltas,
+                recycle_state, recycle_removed, recycle_freed))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _clean_done(self, removed, freed, errors, source, holders=None):
-        extra = "  (%d skipped/in use)" % errors if errors else ""
-        line = "%s: freed %s from %d files%s" % (
-            source, cleaner.human(freed), removed, extra)
-        self.clean_status.configure(text=line, text_color=GOOD)
+    def _clean_done(self, removed, freed, errors, reasons=None, holders=None,
+                    deltas=None, recycle_state=None, recycle_removed=0,
+                    recycle_freed=0):
+        reasons = reasons or {}
+        line = "manual: removed %d files (%s logical size)" % (
+            removed, cleaner.human(freed))
+        if recycle_state:
+            line += " \u00b7 recycle bin: %s" % recycle_state
+            if recycle_removed:
+                line += " (%d items, %s)" % (recycle_removed,
+                                              cleaner.human(recycle_freed))
+        if errors:
+            detail = ", ".join("%d %s" % (n, r)
+                               for r, n in sorted(reasons.items()))
+            line += " \u00b7 %d skipped (%s)" % (errors, detail)
+        partial = bool(errors) or recycle_state in ("failed", "partial")
+        self.clean_status.configure(
+            text=line, text_color=WARN if partial else GOOD)
         self._log(line)
+        for d in sorted(deltas or {}):
+            delta = deltas[d]
+            self._log("drive %s free space %s %s (observed)" % (
+                d, "increased by" if delta >= 0 else "decreased by",
+                cleaner.human(abs(delta))))
         self._busy = False
         self._clean_buttons(True)
+        self._set_clean_lock(False)
         self._set_status("Ready", self._idle_sub())
-        self.stat_lastline.configure(
-            text="Last run: " + locale_date() + "  " + locale_time())
+        settings.record_last_cleanup(self.cfg, removed + recycle_removed,
+                                     freed + recycle_freed)
+        self.stat_lastline.configure(text=self._last_run_text())
+        self._pending = {}
         if holders:
             self._log("skipped files held by: " + ", ".join(holders))
             from tkinter import messagebox
@@ -1145,7 +1375,7 @@ class App:
                 "KYRO",
                 "Some files were skipped because these applications are "
                 "using them:\n\n" + "\n".join("  - " + h for h in holders) +
-                "\n\nClose them and clean again to remove those files.",
+                "\n\nClose them, scan again, then clean to remove those files.",
                 parent=self.root)
         self.root.after(650, self._clean_scan)
 
@@ -1250,7 +1480,7 @@ class App:
     def _mem_refresh(self):
         if self._closed:
             return
-        total, avail = memory.memory_stats()
+        total, avail = memory.memory_stats() or (0, 0)
         used = max(0, total - avail)
         self.mem_total.configure(text=memory.human(total) if total else "-")
         self.mem_used.configure(text=memory.human(used) if total else "-")
@@ -1297,16 +1527,31 @@ class App:
         self.mem_btn.configure(state="normal", text="Free memory")
         self.mem_refresh_btn.configure(state="normal")
         self._mem_refresh()
-        parts = ["trimmed %d processes" % result.get("trimmed", 0)]
+        parts = ["trimmed %d processes (%d skipped)" % (
+            result.get("trimmed", 0), result.get("skipped", 0))]
         parts.append("standby purged" if result.get("standby")
-                     else "standby skipped (needs admin)")
+                     else "standby list not purged")
         parts.append("file cache flushed" if result.get("file_cache")
-                     else "file cache skipped (needs admin)")
-        line = "freed %s - %s" % (
-            memory.human(result.get("freed", 0)), ", ".join(parts))
-        if not self.admin:
-            line += " - RUN AS ADMIN for standby + file cache"
-        self.mem_status.configure(text=line, text_color=GOOD)
+                     else "file cache not flushed")
+        if result.get("measurable"):
+            freed = result.get("freed") or 0
+            if freed > 0:
+                head = "available RAM up %s during pass" % memory.human(freed)
+            elif freed < 0:
+                head = "available RAM down %s during pass" % memory.human(-freed)
+            else:
+                head = "available RAM unchanged during pass"
+            if not result.get("any_success"):
+                head += " - no step reported success"
+            color = GOOD if (result.get("any_success") and freed >= 0) else MUTED
+        else:
+            head = "RAM change not measured (stats unavailable)"
+            color = BAD
+        line = head + " - " + ", ".join(parts)
+        if not self.admin and not (result.get("standby")
+                                    and result.get("file_cache")):
+            line += " - run as admin for standby + file cache"
+        self.mem_status.configure(text=line, text_color=color)
         self._log(line)
         self._set_status("Ready", self._idle_sub())
 
@@ -1338,7 +1583,7 @@ class App:
             button_color=WHITE, button_hover_color=WHITE, fg_color=RAISED)
         self.startup_switch.pack(side="right")
         self.startup_note = ctk.CTkLabel(
-            card, text="Logon task with highest privileges",
+            card, text="Logon task at standard privilege",
             font=TINY, text_color=MUTED, anchor="w", justify="left",
             wraplength=640)
         self.startup_note.pack(fill="x", padx=16, pady=(2, 8))
@@ -1402,7 +1647,10 @@ class App:
         repo_lbl.bind("<Leave>", lambda _: repo_lbl.configure(text_color=MUTED))
         ctk.CTkLabel(card, text="Made by ox0n", font=TINY,
                      text_color=MUTED, anchor="w").pack(
-            fill="x", padx=16, pady=(4, 12))
+            fill="x", padx=16, pady=(4, 4))
+        self._button(card, "Check leftover KYRO files",
+                     self._check_leftovers, width=210, height=34).pack(
+            anchor="w", padx=16, pady=(0, 12))
 
         self.settings_state = ctk.CTkLabel(body, text="", font=TINY,
                                            text_color=MUTED, anchor="w")
@@ -1520,19 +1768,14 @@ class App:
         self.startup_var.set(bool(self.cfg.get("start_with_windows")))
         entry = "enabled" if self.cfg.get("start_with_windows") else "off"
         if self.startup_kind == "task":
-            how = "Logon task with highest privileges - no UAC prompt."
+            how = "Logon task at standard privilege - no UAC prompt."
         elif self.startup_kind == "run":
-            how = "HKCU Run entry - Windows shows a UAC prompt at sign-in."
+            how = "HKCU Run entry - starts at sign-in."
         elif not self.startup_checked and self.cfg.get("start_with_windows"):
             how = "Checking the logon entry..."
         else:
             how = "No logon entry."
         self.startup_note.configure(text=how + "  current: " + entry)
-        if not self.admin:
-            self.startup_switch.configure(state="disabled")
-            self.startup_note.configure(
-                text="Needs admin - press RUN AS ADMIN on the CLEANER tab.  current: "
-                     + entry)
         self.tray_var.set(bool(self.cfg.get("close_to_tray")) and TRAY_OK)
         tray_entry = "enabled" if (self.cfg.get("close_to_tray") and TRAY_OK) else "off"
         self.tray_note.configure(
@@ -1571,16 +1814,6 @@ class App:
         if self._startup_busy:
             return
         on = bool(self.startup_var.get())
-        if on and not self.admin:
-            from tkinter import messagebox
-            if messagebox.askyesno(
-                    "KYRO",
-                    "Starting with Windows needs administrator rights.\n\n"
-                    "Restart KYRO as admin now?", parent=self.root):
-                self._run_as_admin()
-            else:
-                self.startup_var.set(False)
-            return
         self._startup_busy = True
         self.startup_switch.configure(state="disabled")
         self.startup_note.configure(text="updating the logon entry...")
@@ -1712,7 +1945,7 @@ class App:
         ctk.CTkLabel(body, text=info.name or info.tag, font=TINY,
                      text_color=MUTED, anchor="w").pack(fill="x", pady=(2, 0))
 
-        installed = updater.is_installed()
+        installed = updater.is_installed_for(sys.executable)
         frozen = updater.is_frozen()
         if installed:
             mode, primary_text = "setup", "Download & Install"
@@ -1876,8 +2109,8 @@ class App:
             self._quit()
             updater.launch_setup_installer(path)
         else:
-            targets = updater.portable_targets()
-            target = targets[updater.PORTABLE_EXE]
+            targets = updater.portable_targets(sys.executable)
+            target = next(iter(targets.values()))
             try:
                 updater.portable_replace({path: target}, os.getpid(), target)
                 self._log("[update] portable update staged - KYRO will restart")
@@ -1990,7 +2223,7 @@ class App:
                         pass
                 if not roots:
                     continue
-                c, b = cleaner.root_sizes(roots)
+                c, b = cat.scan_roots(roots)
                 if b:
                     hits.append((cat.label, b))
                 total += b
@@ -2081,7 +2314,7 @@ class App:
             return
         if not self.admin:
             self.disk_result.configure(
-                text="optimization needs admin - press RUN AS ADMIN on the CLEANER tab")
+                text="optimization needs admin - press Run as admin on the CLEANER tab")
             from tkinter import messagebox as mb
             if mb.askyesno(
                     "KYRO",
@@ -2115,7 +2348,7 @@ class App:
             denied = code in (5, 740) or "access is denied" in str(exc).lower()
             if denied:
                 self.disk_result.configure(
-                    text="optimize needs admin - press RUN AS ADMIN on the CLEANER tab")
+                    text="optimize needs admin - press Run as admin on the CLEANER tab")
                 from tkinter import messagebox as mb
                 if mb.askyesno(
                         "KYRO",
@@ -2179,7 +2412,7 @@ class App:
             line = "optimize %s stopped by user" % drive
             self.disk_result.configure(text=line)
         elif code == 0 and _defrag_denied(tail):
-            line = "optimize needs admin - press RUN AS ADMIN on the CLEANER tab"
+            line = "optimize needs admin - press Run as admin on the CLEANER tab"
             self.disk_result.configure(text=line)
             from tkinter import messagebox as mb
             if mb.askyesno(
@@ -2399,21 +2632,6 @@ class App:
         if not self._closed:
             self._drain_job = self.root.after(delay, self._drain)
 
-    def _self_clean(self):
-        """Drop stale _MEI* folders left in temp by crashed runs."""
-
-        def work():
-            try:
-                dirs, freed = cleaner.clean_own_leftovers()
-            except Exception:
-                return
-            if dirs:
-                self._post(lambda: self._log(
-                    "cleared %d leftover temp folders (%s)" % (
-                        dirs, cleaner.human(freed))))
-
-        threading.Thread(target=work, daemon=True).start()
-
     # ---------------------------------------------------------------- welcome
     def _startup_migrate(self):
         """Ensure the logon task off the UI thread; log only when it changes."""
@@ -2436,7 +2654,7 @@ class App:
         self.startup_kind = kind
         self._refresh_settings_ui()
         if before != kind and kind == "task":
-            self._log("startup task refreshed (admin logon, no UAC prompt)")
+            self._log("startup task refreshed (standard privilege, no UAC prompt)")
 
     def _maybe_welcome(self):
         if not self.cfg.get("first_run", True):

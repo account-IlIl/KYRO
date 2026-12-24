@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 IS_WIN = sys.platform.startswith("win")
 _BASE = os.environ.get("APPDATA") or os.path.expanduser("~")
@@ -23,6 +24,7 @@ DEFAULTS = {
     "first_run": True,
     "history": [],
     "disk": "",
+    "last_cleanup": None,
 }
 
 
@@ -42,6 +44,13 @@ def _clean(cfg):
     hist = out.get("history")
     out["history"] = [str(x) for x in hist][-200:] if isinstance(hist, list) else []
     out["disk"] = str(out.get("disk") or "")
+    last = out.get("last_cleanup")
+    try:
+        out["last_cleanup"] = {
+            "time": int(last["time"]), "files": int(last["files"]),
+            "bytes": int(last["bytes"])} if isinstance(last, dict) else None
+    except Exception:
+        out["last_cleanup"] = None
     return out
 
 
@@ -82,9 +91,18 @@ def add_history(cfg, line, stamp):
     save(cfg)
 
 
+def record_last_cleanup(cfg, files, byte_count, when=None):
+    """Persist a completed cleanup run. A scan alone never calls this."""
+    cfg["last_cleanup"] = {
+        "time": int((when or time.time())), "files": int(files),
+        "bytes": int(byte_count)}
+    save(cfg)
+    return cfg["last_cleanup"]
+
+
 # --------------------------------------------------------------------------
 # Start with Windows
-# Logon task (highest privileges, no UAC prompt) with an HKCU Run fallback.
+# Logon task (standard privilege, no UAC prompt) with an HKCU Run fallback.
 # --------------------------------------------------------------------------
 TASK_NAME = "KYRO"
 NO_WINDOW = 0x08000000
@@ -165,7 +183,7 @@ def _xml_escape(text):
 
 
 def task_xml(sid):
-    """Task Scheduler XML: highest privileges, battery-safe, no time limit."""
+    """Task Scheduler XML: standard privilege, battery-safe, no time limit."""
     exe, args, workdir = _exec_parts()
     arg_line = ""
     if args:
@@ -175,8 +193,8 @@ def task_xml(sid):
         '<Task version="1.2" '
         'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         '  <RegistrationInfo>\n'
-        '    <Description>KYRO Cleaner - starts at sign-in with admin '
-        'rights, no UAC prompt.</Description>\n'
+        '    <Description>KYRO Cleaner - starts at sign-in at standard '
+        'privilege.</Description>\n'
         '  </RegistrationInfo>\n'
         '  <Triggers>\n'
         '    <LogonTrigger>\n'
@@ -189,7 +207,7 @@ def task_xml(sid):
         '    <Principal id="Author">\n'
         '      <UserId>%s</UserId>\n'
         '      <LogonType>InteractiveToken</LogonType>\n'
-        '      <RunLevel>HighestAvailable</RunLevel>\n'
+        '      <RunLevel>LeastPrivilege</RunLevel>\n'
         '    </Principal>\n'
         '  </Principals>\n'
         '  <Settings>\n'
@@ -232,13 +250,25 @@ def _schtasks(args, timeout=15):
         return False, str(exc)
 
 
-def task_state():
+def _task_query():
+    """'present' / 'absent' / 'unknown' for the logon task."""
     if not IS_WIN:
-        return False
-    return _schtasks(["/Query", "/TN", TASK_NAME])[0]
+        return "absent"
+    ok, out = _schtasks(["/Query", "/TN", TASK_NAME])
+    if ok:
+        return "present"
+    low = (out or "").lower()
+    if "cannot find" in low or "does not exist" in low:
+        return "absent"
+    return "unknown"
+
+
+def task_state():
+    return _task_query() == "present"
 
 
 def _run_state():
+    """Run value name, '' when absent, None when it cannot be read."""
     if not IS_WIN:
         return ""
     try:
@@ -250,9 +280,11 @@ def _run_state():
                     return name
                 except FileNotFoundError:
                     pass
+            return ""
+    except FileNotFoundError:
+        return ""
     except Exception:
-        pass
-    return ""
+        return None
 
 
 def startup_kind():
@@ -265,6 +297,19 @@ def startup_kind():
 
 def startup_state():
     return bool(startup_kind())
+
+
+def startup_registered():
+    """True/False for any logon entry, or None when state is unreadable."""
+    if not IS_WIN:
+        return False
+    task = _task_query()
+    run = _run_state()
+    if task == "present" or run:
+        return True
+    if task == "absent" and run == "":
+        return False
+    return None
 
 
 def _is_admin():
@@ -328,15 +373,17 @@ def _create_task():
                     pass
     return _schtasks(["/Create", "/TN", TASK_NAME,
                       "/TR", launch_command(),
-                      "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
+                      "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])
 
 
 def migrate_startup():
-    """Refresh the logon entry so it points at this exe. Returns the active kind."""
+    """Refresh the logon entry so it points at this exe. Returns the active kind.
+
+    Re-registering also migrates older highest-privilege tasks down to
+    standard privilege; the on/off preference in settings is untouched.
+    """
     if not IS_WIN:
         return ""
-    if not _is_admin():
-        return "task" if task_state() else ("run" if _run_state() else "")
     ok, _err = _create_task()
     if ok:
         _remove_run()
@@ -345,20 +392,28 @@ def migrate_startup():
 
 
 def set_startup(on):
+    """Toggle the logon entry and verify the result before claiming success."""
     if not IS_WIN:
         return False, "startup is Windows-only"
     if on:
         ok, err = _create_task()
-        if ok:
+        if not ok:
+            rok, rerr = _add_run()     # task scheduler blocked -> old fallback
+            if not rok:
+                return False, (err or rerr or "could not register startup")
+        else:
             _remove_run()
+        if startup_registered() is True:
             return True, ""
-        rok, rerr = _add_run()     # task scheduler blocked -> old fallback
-        if rok:
-            return True, ""
-        return False, (err or rerr)
-    _schtasks(["/Delete", "/TN", TASK_NAME, "/F"])
+        return False, "registration could not be confirmed"
+    _del_ok, del_err = _schtasks(["/Delete", "/TN", TASK_NAME, "/F"])
     _remove_run()
-    return True, ""
+    state = startup_registered()
+    if state is False:
+        return True, ""
+    if state is True:
+        return False, (del_err or "logon entry is still registered")
+    return False, "could not confirm the logon entry was removed"
 
 
 # --------------------------------------------------------------------------

@@ -285,22 +285,68 @@ def download_asset(url, dest, *, progress_cb=None, cancel=None, timeout=120):
     return h.hexdigest()
 
 
-def is_installed():
-    """True when an Inno Setup uninstall registration for KYRO exists."""
+def _read_uninstall_values():
+    """Inno uninstall registry values for KYRO, or {} when not registered."""
     if not sys.platform.startswith("win"):
-        return False
+        return {}
     try:
         import winreg
         for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
             for sub in (UNINSTALL_KEY, r"Software\WOW6432Node\\" + UNINSTALL_KEY):
                 try:
-                    with winreg.OpenKey(hive, sub):
-                        return True
+                    with winreg.OpenKey(hive, sub) as key:
+                        vals = {}
+                        for name in ("DisplayIcon", "InstallLocation",
+                                     "UninstallString"):
+                            try:
+                                vals[name] = winreg.QueryValueEx(key, name)[0]
+                            except OSError:
+                                pass
+                        if key:
+                            return vals
                 except OSError:
                     continue
     except Exception:
         pass
-    return False
+    return {}
+
+
+def installed_exe_path():
+    """Path of the exe the Inno registration points at, or None."""
+    vals = _read_uninstall_values()
+    if not vals:
+        return None
+    icon = str(vals.get("DisplayIcon") or "").split(",")[0].strip().strip('"')
+    if icon:
+        return Path(icon)
+    loc = str(vals.get("InstallLocation") or "").strip().strip('"')
+    if loc:
+        return Path(loc) / PORTABLE_EXE
+    return None
+
+
+def _same_path(a, b):
+    try:
+        return os.path.normcase(os.path.realpath(str(a))) == \
+            os.path.normcase(os.path.realpath(str(b)))
+    except Exception:
+        return str(a).casefold() == str(b).casefold()
+
+
+def is_installed(current_exe=None):
+    """With an exe path: True only when that exact exe is the installed one.
+    Without: True when any KYRO uninstall registration exists."""
+    if not sys.platform.startswith("win"):
+        return False
+    if current_exe is not None:
+        installed = installed_exe_path()
+        return installed is not None and _same_path(installed, current_exe)
+    return bool(_read_uninstall_values())
+
+
+def is_installed_for(current_exe=None):
+    """Installed-mode check bound to the running executable."""
+    return is_installed(current_exe or sys.executable)
 
 
 def is_frozen():
@@ -308,9 +354,13 @@ def is_frozen():
 
 
 def portable_targets(current_exe=None):
-    """Absolute target path for the portable exe, next to the running exe."""
-    here = Path(current_exe or sys.executable).resolve().parent
-    return {PORTABLE_EXE: here / PORTABLE_EXE}
+    """{running filename: absolute target} next to the running exe.
+
+    The exact running name is preserved (release builds ship the
+    hyphenated name; renamed copies keep their name too).
+    """
+    exe = Path(current_exe or sys.executable).resolve()
+    return {exe.name: exe}
 
 
 def launch_setup_installer(setup_path):
@@ -325,12 +375,17 @@ def launch_setup_installer(setup_path):
     return True
 
 
+def _ps_str(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def portable_replace(new_files, current_pid, launch_target):
     """Replace the running exe after this process exits, then relaunch.
 
-    new_files: {downloaded_temp_path: final_target_path}. Writes a detached
-    PowerShell helper (Windows) and launches it hidden; returns script path.
-    Caller must exit promptly after spawning so the copy can proceed.
+    new_files: {downloaded_temp_path: final_target_path}. The helper backs
+    up the current exe to <target>.prev, copies the new one in, verifies
+    size + SHA-256, restores the backup on any mismatch, and only then
+    relaunches. Returns the script path.
     """
     pairs = [(str(Path(src)), str(Path(dst))) for src, dst in new_files.items()]
     lines = [
@@ -338,8 +393,19 @@ def portable_replace(new_files, current_pid, launch_target):
         f"while (Get-Process -Id {int(current_pid)} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 400 }}",
     ]
     for src, dst in pairs:
-        lines.append(f"for ($i=0; $i -lt 40; $i++) {{ Copy-Item -LiteralPath '{src}' -Destination '{dst}' -Force; if ($?) {{ break }}; Start-Sleep -Milliseconds 500 }}")
-    lines.append(f"Start-Process -FilePath '{launch_target}'")
+        lines.append("Copy-Item -LiteralPath %s -Destination %s -Force"
+                     % (_ps_str(dst), _ps_str(dst + ".prev")))
+        lines.append("Copy-Item -LiteralPath %s -Destination %s -Force"
+                     % (_ps_str(src), _ps_str(dst)))
+        lines.append(
+            "$ok = (Test-Path -LiteralPath %s) -and "
+            "((Get-Item -LiteralPath %s).Length -eq (Get-Item -LiteralPath %s).Length) -and "
+            "((Get-FileHash -LiteralPath %s).Hash -eq (Get-FileHash -LiteralPath %s).Hash)"
+            % (_ps_str(dst), _ps_str(dst), _ps_str(src), _ps_str(dst), _ps_str(src)))
+        lines.append(
+            "if (-not $ok) { Copy-Item -LiteralPath %s -Destination %s -Force; exit 1 }"
+            % (_ps_str(dst + ".prev"), _ps_str(dst)))
+    lines.append("Start-Process -FilePath %s" % _ps_str(launch_target))
     for src, _dst in pairs:
         lines.append(f"Remove-Item -LiteralPath '{src}' -Force")
     lines.append("Remove-Item -LiteralPath $PSCommandPath -Force")

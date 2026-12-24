@@ -66,17 +66,17 @@ def _ntdll():
 
 
 def memory_stats():
-    """(total_bytes, available_bytes) or (0, 0) when the call fails."""
+    """(total_bytes, available_bytes), or None when the call fails."""
     if not IS_WIN:
-        return 0, 0
+        return None
     try:
         st = MEMORYSTATUSEX()
         st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
         if not _kernel32().GlobalMemoryStatusEx(ctypes.byref(st)):
-            return 0, 0
+            return None
         return int(st.ullTotalPhys), int(st.ullAvailPhys)
     except Exception:
-        return 0, 0
+        return None
 
 
 def _enable_privilege(name):
@@ -181,18 +181,25 @@ def flush_file_cache():
 
 
 def clean():
-    """Run the full pass and return the result dict."""
-    before_total, before_avail = memory_stats()
+    """Run the full pass and return the result dict.
+
+    "freed" is the signed available-RAM change between two valid samples
+    (None when either read failed) - a measurement, not a claim that the
+    pass caused all of it.
+    """
+    before = memory_stats()
     result = {
-        "before_total": before_total,
-        "before_avail": before_avail,
+        "before_total": before[0] if before else 0,
+        "before_avail": before[1] if before else 0,
         "trimmed": 0,
         "skipped": 0,
         "standby": False,
         "file_cache": False,
-        "after_total": before_total,
-        "after_avail": before_avail,
-        "freed": 0,
+        "after_total": before[0] if before else 0,
+        "after_avail": before[1] if before else 0,
+        "freed": None,
+        "measurable": False,
+        "any_success": False,
     }
     try:
         result["trimmed"], result["skipped"] = trim_working_sets()
@@ -200,10 +207,15 @@ def clean():
         result["file_cache"] = flush_file_cache()
     except Exception:
         pass
-    after_total, after_avail = memory_stats()
-    result["after_total"] = after_total
-    result["after_avail"] = after_avail
-    result["freed"] = max(0, after_avail - before_avail)
+    result["any_success"] = bool(result["trimmed"] or result["standby"]
+                                  or result["file_cache"])
+    after = memory_stats()
+    if after:
+        result["after_total"] = after[0]
+        result["after_avail"] = after[1]
+    if before and after and before[0] and after[0]:
+        result["measurable"] = True
+        result["freed"] = after[1] - before[1]
     return result
 
 

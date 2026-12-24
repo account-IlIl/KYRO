@@ -1,4 +1,5 @@
 """Cache cleaning, disk analysis and defrag helpers."""
+import fnmatch
 import glob
 import heapq
 import os
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 
 IS_WIN = sys.platform.startswith("win")
@@ -99,39 +101,47 @@ def _robocopy_size(path, timeout=120):
     return (int(fm.group(1)) if fm else 0), int(bm.group(1))
 
 
-def _walk_size(path):
+def _walk_size(path, deadline=None):
     count = total = 0
-    for f in iter_files([path]):
+    for i, f in enumerate(iter_files([path])):
+        if deadline is not None and i % 128 == 0 and time.monotonic() > deadline:
+            return count, total, False
         try:
             total += os.path.getsize(f)
             count += 1
         except OSError:
             pass
-    return count, total
+    if deadline is not None and time.monotonic() > deadline:
+        return count, total, False
+    return count, total, True
 
 
-def dir_size(path, timeout=120):
-    """(files, bytes) under one folder. Robocopy on Windows, walk fallback."""
+def dir_size(path, timeout=120, deadline=None):
+    """(files, bytes, complete). Robocopy on Windows, walk fallback."""
     if not path or not os.path.isdir(path):
-        return 0, 0
+        return 0, 0, True
+    end = time.monotonic() + max(0.0, float(timeout))
+    if deadline is not None:
+        end = min(end, deadline)
     if IS_WIN:
-        count, total = _robocopy_size(path, timeout)
+        count, total = _robocopy_size(path, max(0.1, end - time.monotonic()))
         if total >= 0:
-            return count, total
-    return _walk_size(path)
+            return count, total, True
+    return _walk_size(path, deadline=end)
 
 
-def root_sizes(roots, timeout=120):
-    """(files, bytes) summed over roots, measured in parallel."""
+def root_sizes(roots, timeout=120, deadline=None):
+    """(files, bytes, complete) summed over roots, measured in parallel."""
     roots = [r for r in roots if r and os.path.isdir(r)]
     if not roots:
-        return 0, 0
+        return 0, 0, True
     if len(roots) == 1:
-        return dir_size(roots[0], timeout)
+        return dir_size(roots[0], timeout, deadline)
     # subprocess-bound sizing: threads still get real overlap here
     with ThreadPoolExecutor(max_workers=min(6, len(roots))) as ex:
-        sized = list(ex.map(lambda p: dir_size(p, timeout), roots))
-    return sum(c for c, _b in sized), sum(b for _c, b in sized)
+        sized = list(ex.map(lambda p: dir_size(p, timeout, deadline), roots))
+    return (sum(c for c, _b, _o in sized), sum(b for _c, b, _o in sized),
+            all(ok for _c, _b, ok in sized))
 
 
 # --------------------------------------------------------------------------
@@ -278,65 +288,178 @@ def file_holders(paths, limit=25):
 
 
 # --------------------------------------------------------------------------
-# Own leftovers (PyInstaller _MEI* folders from earlier runs)
+# Own leftovers: only folders stamped by a KYRO run are ever touched.
+# A _MEI name alone proves nothing - other apps extract there too.
 # --------------------------------------------------------------------------
+MARKER_NAME = ".kyro-owned"
 MEI_PREFIX = "_MEI"
 MEI_MIN_AGE = 60.0
+MAX_CANDIDATES = 500000
 
 
-def clean_own_leftovers(min_age=MEI_MIN_AGE):
-    """Remove temp folders left behind by earlier runs. Returns (folders, bytes).
+def _pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if IS_WIN:
+        try:
+            import ctypes
+            k32 = ctypes.windll.kernel32
+            h = k32.OpenProcess(0x100000, False, pid)  # SYNCHRONIZE
+            if not h:
+                return False
+            try:
+                return k32.WaitForSingleObject(h, 0) == 0x102  # WAIT_TIMEOUT
+            finally:
+                k32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+    except Exception:
+        return False
+    return True
 
-    A rename is attempted first: a live extraction keeps its DLLs mapped, so
-    the rename fails and the folder is left alone.
-    """
-    if not IS_WIN:
-        return 0, 0
+
+def _current_extraction():
+    base = getattr(sys, "_MEIPASS", "") or ""
+    return os.path.realpath(base) if base else ""
+
+
+def mark_own_extraction():
+    """Stamp the running extraction folder. Returns marker path or None."""
+    base = getattr(sys, "_MEIPASS", "") or ""
+    if not base or not os.path.isdir(base):
+        return None
+    try:
+        p = os.path.join(base, MARKER_NAME)
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+        return p
+    except OSError:
+        return None
+
+
+def _marker_pid(folder):
+    try:
+        with open(os.path.join(folder, MARKER_NAME), encoding="utf-8") as fh:
+            return int(fh.read().strip())
+    except Exception:
+        return None
+
+
+def temp_exclusions():
+    """Realpaths ordinary temp cleanup must never touch."""
+    out = []
+    cur = _current_extraction()
+    if cur:
+        out.append(cur)
     tmp = tempfile.gettempdir()
-    current = os.path.realpath(getattr(sys, "_MEIPASS", "") or "")
     try:
         names = os.listdir(tmp)
     except OSError:
-        return 0, 0
-    folders = freed = 0
+        names = []
+    for name in names:
+        p = os.path.join(tmp, name)
+        if not os.path.isdir(p):
+            continue
+        if name.startswith("kyro-update-"):
+            out.append(os.path.realpath(p))
+        elif name.startswith(MEI_PREFIX):
+            pid = _marker_pid(p)
+            if pid is not None and _pid_alive(pid):
+                out.append(os.path.realpath(p))
+    return out
+
+
+def _is_excluded_dir(path, exclusions=()):
+    rp = os.path.realpath(path)
+    if rp in exclusions:
+        return True
+    name = os.path.basename(rp)
+    if name.startswith("kyro-update-"):
+        return True
+    if name.startswith(MEI_PREFIX):
+        pid = _marker_pid(rp)
+        if pid is not None and _pid_alive(pid):
+            return True
+    return False
+
+
+def _verified_leftover(path):
+    pid = _marker_pid(path)
+    if pid is None or _pid_alive(pid):
+        return False
+    return os.path.realpath(path) != _current_extraction()
+
+
+def find_own_leftovers(min_age=MEI_MIN_AGE, tmp=None):
+    """[(path, bytes, mtime)] for stamped folders from dead runs only."""
+    tmp = tmp or tempfile.gettempdir()
+    try:
+        names = os.listdir(tmp)
+    except OSError:
+        return []
+    out = []
     for name in names:
         if not name.startswith(MEI_PREFIX):
             continue
         path = os.path.join(tmp, name)
-        if not os.path.isdir(path) or os.path.realpath(path) == current:
+        if not os.path.isdir(path) or not _verified_leftover(path):
             continue
         try:
-            if time.time() - os.path.getmtime(path) < min_age:
-                continue
+            mtime = os.path.getmtime(path)
         except OSError:
+            continue
+        if time.time() - mtime < min_age:
+            continue
+        total = 0
+        for f in iter_files([path]):
+            try:
+                total += os.path.getsize(f)
+            except OSError:
+                pass
+        out.append((path, total, mtime))
+    return sorted(out)
+
+
+def remove_verified_leftovers(paths):
+    """Delete only folders that still verify. Returns folders removed."""
+    removed = 0
+    for path in paths:
+        if not os.path.isdir(path) or not _verified_leftover(path):
             continue
         dead = path + ".kyro-old"
         try:
             os.rename(path, dead)
         except OSError:
             continue
-        for dirpath, _dirs, files in os.walk(dead):
-            for fn in files:
-                fp = os.path.join(dirpath, fn)
-                try:
-                    freed += os.path.getsize(fp)
-                except OSError:
-                    pass
-                try:
-                    os.remove(fp)
-                except OSError:
-                    pass
         shutil.rmtree(dead, ignore_errors=True)
-        folders += 1
+        if not os.path.exists(dead):
+            removed += 1
+    return removed
+
+
+def clean_own_leftovers(min_age=MEI_MIN_AGE):
+    """Compat wrapper: remove verified leftovers only. (folders, bytes)"""
+    folders = freed = 0
+    for path, size, _mtime in find_own_leftovers(min_age):
+        if remove_verified_leftovers([path]):
+            folders += 1
+            freed += size
     return folders, freed
 
 
 # --------------------------------------------------------------------------
 # Recycle bin (Windows)
 # --------------------------------------------------------------------------
-def recycle_size():
+def _recycle_query(drive=None):
+    """(items, bytes, ok) for all drives or one drive root like 'C:'."""
     if not IS_WIN:
-        return 0, 0
+        return 0, 0, False
     try:
         import ctypes
 
@@ -346,83 +469,363 @@ def recycle_size():
                         ("i64NumItems", ctypes.c_longlong)]
         info = RBINFO()
         info.cbSize = ctypes.sizeof(info)
-        if ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(info)) == 0:
-            return int(info.i64NumItems), int(info.i64Size)
+        root = None
+        if drive:
+            root = ctypes.create_wchar_p(
+                drive if drive.endswith("\\") else drive + "\\")
+        if ctypes.windll.shell32.SHQueryRecycleBinW(root, ctypes.byref(info)) == 0:
+            return int(info.i64NumItems), int(info.i64Size), True
     except Exception:
         pass
-    return 0, 0
+    return 0, 0, False
+
+
+def recycle_size():
+    items, size, ok = _recycle_query()
+    return (items, size) if ok else (0, 0)
+
+
+def _sh_empty_recycle(drive=None):
+    import ctypes
+    root = None
+    if drive:
+        root = drive if drive.endswith("\\") else drive + "\\"
+    # SHERB_NOCONFIRMATION | NOPROGRESSUI | NOSOUND
+    return int(ctypes.windll.shell32.SHEmptyRecycleBinW(root, None, 0x1 | 0x2 | 0x4))
 
 
 def empty_recycle():
-    if not IS_WIN:
-        return 0, 0, 0
-    items, size = recycle_size()
+    """(removed_items, removed_bytes, errors, state).
+
+    State is one of unavailable/empty/emptied/partial/failed. A failed
+    call is never credited; counts are re-queried after the attempt.
+    """
+    before_i, before_b, ok = _recycle_query()
+    if not ok:
+        return 0, 0, 1, "unavailable"
+    if before_i == 0:
+        return 0, 0, 0, "empty"
     try:
-        import ctypes
-        # SHERB_NOCONFIRMATION | NOPROGRESSUI | NOSOUND
-        ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x1 | 0x2 | 0x4)
-        return items, size, 0
+        rc = _sh_empty_recycle()
     except Exception:
-        return 0, 0, 1
+        return 0, 0, before_i, "failed"
+    after_i, _after_b, ok2 = _recycle_query()
+    if not ok2:
+        return 0, 0, before_i, "failed"
+    removed_i = max(0, before_i - after_i)
+    after_b = _after_b
+    removed_b = max(0, before_b - after_b)
+    if rc == 0 and after_i == 0:
+        return removed_i, removed_b, 0, "emptied"
+    if removed_i == 0:
+        return 0, 0, before_i, "failed"
+    return removed_i, removed_b, after_i, "partial"
+
+
+def recycle_drives():
+    """[(drive, items, bytes)] for drives that actually hold deleted files."""
+    drives = []
+    if IS_WIN:
+        try:
+            import ctypes
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            drives = ["%s:" % chr(65 + i) for i in range(26) if mask & (1 << i)]
+        except Exception:
+            drives = []
+    if not drives:
+        drives = [os.path.splitdrive(os.path.abspath(os.sep))[0] or "C:"]
+    out = []
+    for d in drives:
+        items, size, ok = _recycle_query(d)
+        if ok and items:
+            out.append((d, items, size))
+    return out
 
 
 # --------------------------------------------------------------------------
-# Categories
+# Categories. Scan builds an index of exact candidates; cleaning only
+# ever touches items from that index after revalidation.
 # --------------------------------------------------------------------------
+Candidate = namedtuple("Candidate", "key root path size mtime_ns dev ino")
+IndexResult = namedtuple("IndexResult", "candidates status errors skipped")
+NAMED_PATTERNS = ("thumbcache_*.db", "iconcache_*.db", "iconcache.db",
+                  "thumbcache.db")
+_READONLY_ATTR = 0x1
+
+
+def validate_root(root):
+    """Real path of an approved root, or None when too broad or unresolved."""
+    if not root or not os.path.isdir(root):
+        return None
+    rp = os.path.realpath(root)
+    if IS_WIN:
+        drive = os.path.splitdrive(rp)[0]
+        if rp.startswith("\\\\") or len(drive) != 2:
+            return None  # UNC / network root
+        if rp == drive + "\\":
+            return None  # a whole drive is not a cache root
+        if not _plain_dir(rp):
+            return None  # junction root
+    broad = {os.path.realpath(os.path.expanduser("~")),
+             os.path.realpath(_expand(r"%SystemRoot%"))}
+    if rp in broad:
+        return None
+    return rp
+
+
+def _is_readonly(st):
+    if not (st.st_mode & stat.S_IWRITE):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & _READONLY_ATTR)
+
+
+def _is_reparse(st):
+    return bool(getattr(st, "st_file_attributes", 0) & _REPARSE)
+
+
+def _matches_named(name, patterns):
+    low = name.lower()
+    return any(fnmatch.fnmatchcase(low, p.lower()) for p in patterns)
+
+
+def eligible_named_files(root, patterns=NAMED_PATTERNS):
+    """Direct-child database files only: no subfolders, links or read-only."""
+    rp = os.path.realpath(root)
+    out = []
+    try:
+        entries = list(os.scandir(rp))
+    except OSError:
+        return out
+    for e in entries:
+        try:
+            if not e.is_file(follow_symlinks=False) or e.is_symlink():
+                continue
+            st = e.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if _is_reparse(st) or _is_readonly(st):
+            continue
+        if _matches_named(e.name, patterns):
+            out.append(os.path.join(rp, e.name))
+    return sorted(out)
+
+
+def _candidate(key, root, path, st):
+    return Candidate(key, root, path, st.st_size, st.st_mtime_ns,
+                     st.st_dev, st.st_ino)
+
+
+def _scan_stopped(cancel, deadline):
+    return ((cancel is not None and cancel.is_set())
+            or (deadline is not None and time.monotonic() > deadline))
+
+
 class Category:
-    def __init__(self, key, label, desc, roots, kind="files", default=True, admin=False):
+    def __init__(self, key, label, desc, roots, kind="files", default=True,
+                 admin=False, patterns=None):
         self.key = key
         self.label = label
         self.desc = desc
         self.roots = roots
-        self.kind = kind          # "files" or "recyclebin"
+        self.kind = kind          # "files", "named" or "recyclebin"
         self.default = default
         self.admin = admin        # typically needs admin / things may be locked
+        self.patterns = tuple(patterns) if patterns else NAMED_PATTERNS
 
-    def scan(self):
-        """Return (count, bytes). Read-only."""
+    def scan_roots(self, roots):
+        """(count, bytes) estimate over the given roots (Disk page)."""
         if self.kind == "recyclebin":
             return recycle_size()
-        return root_sizes(self.roots)
+        if self.kind == "named":
+            count = total = 0
+            for r in roots:
+                vr = validate_root(r)
+                if not vr:
+                    continue
+                for f in eligible_named_files(vr, self.patterns):
+                    try:
+                        total += os.path.getsize(f)
+                        count += 1
+                    except OSError:
+                        pass
+            return count, total
+        count, total, _complete = root_sizes(roots)
+        return count, total
 
-    def clean(self, skipped=None):
-        """Delete within the known roots only. Return (removed, freed, errors).
-
-        Paths that could not be removed are appended to `skipped`.
-        """
+    def scan(self):
+        """Return (count, bytes) from a fresh index. Read-only."""
         if self.kind == "recyclebin":
-            items, size, err = empty_recycle()
-            return items, size, err
-        removed = freed = errors = 0
-        safe_roots = [os.path.realpath(r) for r in self.roots if r and os.path.isdir(r)]
-        for f in iter_files(self.roots):
-            rp = os.path.realpath(f)
-            if not _within(rp, safe_roots):   # never step outside the cache roots
-                errors += 1
+            return recycle_size()
+        res = self.scan_index()
+        return len(res.candidates), sum(c.size for c in res.candidates)
+
+    def scan_index(self, cancel=None, deadline=None, max_items=MAX_CANDIDATES):
+        """Build the candidate index. Status: complete/partial/failed."""
+        if self.kind == "recyclebin":
+            _i, _s, ok = _recycle_query()
+            return IndexResult([], "complete" if ok else "failed",
+                               0 if ok else 1, [])
+        roots, bad = [], []
+        for r in self.roots:
+            vr = validate_root(r)
+            if vr:
+                roots.append(vr)
+            else:
+                bad.append(r)
+        if not roots:
+            return IndexResult([], "failed", len(bad), bad)
+        errors = len(bad)
+        cands = []
+        if self.kind == "named":
+            for root in roots:
+                for f in eligible_named_files(root, self.patterns):
+                    try:
+                        st = os.lstat(f)
+                    except OSError:
+                        errors += 1
+                        continue
+                    cands.append(_candidate(self.key, root, f, st))
+            status = "partial" if errors else "complete"
+            if len(cands) > max_items:
+                cands = cands[:max_items]
+                status = "partial"
+            return IndexResult(cands, status, errors, bad)
+
+        exclusions = temp_exclusions()
+        stopped = False
+
+        def _onerr(_e):
+            nonlocal errors
+            errors += 1
+
+        for root in roots:
+            if stopped:
+                break
+            for dirpath, dirs, files in os.walk(root, onerror=_onerr):
+                if _scan_stopped(cancel, deadline):
+                    stopped = True
+                    break
+                if _is_excluded_dir(dirpath, exclusions):
+                    dirs[:] = []
+                    continue
+                keep = []
+                for d in dirs:
+                    dp = os.path.join(dirpath, d)
+                    if _is_excluded_dir(dp, exclusions):
+                        continue
+                    if IS_WIN and not _plain_dir(dp):
+                        continue
+                    keep.append(d)
+                dirs[:] = keep
+                for fn in files:
+                    if _scan_stopped(cancel, deadline):
+                        stopped = True
+                        break
+                    if len(cands) >= max_items:
+                        stopped = True
+                        break
+                    fp = os.path.join(dirpath, fn)
+                    try:
+                        st = os.lstat(fp)
+                    except OSError:
+                        errors += 1
+                        continue
+                    if stat.S_ISLNK(st.st_mode) or _is_reparse(st):
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    cands.append(_candidate(self.key, root,
+                                            os.path.realpath(fp), st))
+        status = "partial" if (stopped or errors) else "complete"
+        return IndexResult(cands, status, errors, bad)
+
+    def clean_candidates(self, cands, skipped_out=None):
+        """Delete only indexed items, revalidated one by one.
+
+        Returns {"removed", "freed" (logical sizes), "errors", "skipped"}
+        where skipped is [(path, reason)]. Reasons: missing, changed,
+        protected, link, locked, outside, ineligible, excluded.
+        """
+        removed = freed = 0
+        skipped = []
+        exclusions = temp_exclusions()
+        validated = {}
+
+        def skip(cand, reason):
+            skipped.append((cand.path, reason))
+
+        for cand in cands:
+            if cand.root not in validated:
+                validated[cand.root] = validate_root(cand.root)
+            root = validated[cand.root]
+            rp = os.path.realpath(cand.path)
+            if root is None or cand.root != root or not _within(rp, [root]):
+                skip(cand, "outside")
+                continue
+            if _within(rp, exclusions) or _is_excluded_dir(os.path.dirname(rp),
+                                                            exclusions):
+                skip(cand, "excluded")
+                continue
+            if self.kind == "named":
+                if (os.path.dirname(rp) != root
+                        or not _matches_named(os.path.basename(rp), self.patterns)):
+                    skip(cand, "ineligible")
+                    continue
+            if os.path.islink(cand.path):
+                skip(cand, "link")
                 continue
             try:
-                sz = os.path.getsize(rp)
+                st = os.lstat(rp)
+            except FileNotFoundError:
+                skip(cand, "missing")
+                continue
             except OSError:
-                sz = 0
+                skip(cand, "locked")
+                continue
+            if stat.S_ISLNK(st.st_mode) or _is_reparse(st):
+                skip(cand, "link")
+                continue
+            if _is_readonly(st):
+                skip(cand, "protected")
+                continue
+            if (st.st_size != cand.size or st.st_mtime_ns != cand.mtime_ns
+                    or (cand.ino and st.st_ino != cand.ino)
+                    or (cand.dev and st.st_dev != cand.dev)):
+                skip(cand, "changed")
+                continue
             try:
                 os.remove(rp)
-                removed += 1
-                freed += sz
-            except PermissionError:
-                try:
-                    os.chmod(rp, 0o666)
-                    os.remove(rp)
-                    removed += 1
-                    freed += sz
-                except OSError:
-                    errors += 1          # locked or protected
-                    if skipped is not None:
-                        skipped.append(rp)
             except OSError:
-                errors += 1
-                if skipped is not None:
-                    skipped.append(rp)
-        return removed, freed, errors
+                skip(cand, "locked")
+                continue
+            removed += 1
+            freed += cand.size
+        if skipped_out is not None:
+            skipped_out.extend(p for p, _r in skipped)
+        return {"removed": removed, "freed": freed,
+                "errors": len(skipped), "skipped": skipped}
+
+    def clean(self, skipped=None):
+        """Delete a fresh index. Return (removed, freed, errors)."""
+        if self.kind == "recyclebin":
+            items, size, err, _state = empty_recycle()
+            return items, size, err
+        res = self.scan_index()
+        out = self.clean_candidates(res.candidates, skipped)
+        return out["removed"], out["freed"], out["errors"]
+
+
+def skip_running_browsers(cats, running):
+    """(kept, skipped_labels): drop the browser bundle while a browser runs."""
+    if not running:
+        return list(cats), []
+    kept, skipped = [], []
+    for c in cats:
+        if c.key == "browser":
+            skipped.append(c.label)
+        else:
+            kept.append(c)
+    return kept, skipped
 
 
 def default_categories():
@@ -464,7 +867,8 @@ def default_categories():
 
     cats.append(Category("thumbs", "Thumbnail & icon cache",
                          "Explorer's thumbnail and icon databases; Windows rebuilds them",
-                         _glob_dirs([r"%LOCALAPPDATA%\Microsoft\Windows\Explorer"])))
+                         _glob_dirs([r"%LOCALAPPDATA%\Microsoft\Windows\Explorer"]),
+                         kind="named"))
 
     cats.append(Category("shaders", "GPU shader cache",
                          "DirectX / NVIDIA / AMD / Intel shader caches; games rebuild them",
@@ -646,6 +1050,46 @@ def big_files(root, seconds=25.0, limit=8, folders=6):
 # --------------------------------------------------------------------------
 # Drive optimization (Windows defrag /O)
 # --------------------------------------------------------------------------
+def _drive_type(drive):
+    """GetDriveTypeW result for a drive root like 'C:' (0 when it fails)."""
+    if not IS_WIN:
+        return 0
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        k32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+        k32.GetDriveTypeW.restype = ctypes.c_uint
+        return int(k32.GetDriveTypeW(drive + "\\"))
+    except Exception:
+        return 0
+
+
+def _drive_bus_type(drive):
+    """STORAGE_BUS_TYPE (7 = USB) via IOCTL_STORAGE_QUERY_PROPERTY, or None."""
+    if not IS_WIN:
+        return None
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.CreateFileW(drive + "\\", 0, 3, None, 3, 0, None)
+        if not h or h == -1:  # NULL / INVALID_HANDLE_VALUE
+            return None
+        try:
+            query = ctypes.create_string_buffer(8)  # property 0, query type 0
+            buf = ctypes.create_string_buffer(512)
+            returned = ctypes.c_ulong(0)
+            ok = k32.DeviceIoControl(h, 0x2D1400, query, 8, buf, 512,
+                                     ctypes.byref(returned), None)
+            if not ok:
+                return None
+            # BusType sits at offset 16 in STORAGE_DEVICE_DESCRIPTOR
+            return int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_int32))[4])
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return None
+
+
 def fixed_drive(path):
     """True only for a local fixed disk - never USB, network or UNC."""
     if not IS_WIN:
@@ -656,14 +1100,10 @@ def fixed_drive(path):
         return False
     if len(drive) != 2 or drive[1] != ":":
         return False
-    try:
-        import ctypes
-        k32 = ctypes.windll.kernel32
-        k32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
-        k32.GetDriveTypeW.restype = ctypes.c_uint
-        return k32.GetDriveTypeW(drive + "\\") == 3
-    except Exception:
+    if _drive_type(drive) != 3:
         return False
+    # USB HDD enclosures also report DRIVE_FIXED; the bus check excludes them
+    return _drive_bus_type(drive) != 7
 
 
 def optimize_command(path):
