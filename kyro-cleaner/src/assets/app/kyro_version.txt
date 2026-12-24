@@ -2,8 +2,8 @@
 # PyInstaller version resource - stamped into the exe's Properties dialog.
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 2, 0, 0),
-    prodvers=(1, 2, 0, 0),
+    filevers=(1, 3, 0, 0),
+    prodvers=(1, 3, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -16,12 +16,12 @@ VSVersionInfo(
       StringTable('040904B0', [
         StringStruct('CompanyName', 'ox0n'),
         StringStruct('FileDescription', 'KYRO PC Cleaner'),
-        StringStruct('FileVersion', '1.2.0.0'),
+        StringStruct('FileVersion', '1.3.0.0'),
         StringStruct('InternalName', 'kyro'),
         StringStruct('LegalCopyright', 'Copyright (c) 2026 ox0n. MIT License.'),
         StringStruct('OriginalFilename', 'KYRO Cleaner.exe'),
         StringStruct('ProductName', 'KYRO PC Cleaner'),
-        StringStruct('ProductVersion', '1.2.0.0'),
+        StringStruct('ProductVersion', '1.3.0.0'),
         StringStruct('Comments', 'Free and open-source PC cleaner. https://github.com/account-IlIl/KYRO')
       ])
     ]),

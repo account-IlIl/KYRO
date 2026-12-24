@@ -4,7 +4,7 @@
 ; then run build_installer.bat or compile this script with ISCC.
 
 #define MyAppName "KYRO Cleaner"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "ox0n"
 #define MyAppExeName "KYRO Cleaner.exe"
 

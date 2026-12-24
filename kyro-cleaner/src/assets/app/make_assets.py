@@ -154,11 +154,17 @@ def backdrop():
 
 
 def icon():
-    """Multi-size kyro.ico for the window, tray, exe and installer."""
+    """Multi-size kyro.ico for the window, tray, exe and installer.
+
+    Built on black like the source pack: the glow accents need their dark
+    ground or they wash out at 16-32px over light taskbar themes.
+    """
     src = Image.open(os.path.join(HERE, "logo.png")).convert("RGBA")
-    src.save(os.path.join(HERE, "kyro.ico"), format="ICO",
-             sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64),
-                    (128, 128), (256, 256)])
+    black = Image.new("RGBA", src.size, (0, 0, 0, 255))
+    black.alpha_composite(src)
+    black.convert("RGB").save(os.path.join(HERE, "kyro.ico"), format="ICO",
+                              sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
+                                     (64, 64), (128, 128), (256, 256)])
 
 
 def _broom(d, c):

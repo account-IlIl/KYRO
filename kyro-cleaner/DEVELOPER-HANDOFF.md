@@ -371,3 +371,34 @@ Shipping the exe does not require the website.
 Releases ship `KYRO Cleaner.exe` plus `README.txt`; the source archive ships
 this whole tree. There is no license server, no paid tier and no issuer
 material - the project is MIT and self-contained.
+
+
+---
+
+## 6. Reliability pass and chrome logo (1.3.0, Dec 2026)
+
+- Opening KYRO deletes nothing. \clean_own_leftovers()\ is no longer called
+  at startup; a run stamps its extraction folder (.kyro-owned) and leftovers
+  are only offered for manual removal in Settings when the stamp exists and
+  the owning PID is dead.
+- Cleaner scans build a candidate index (\Category.scan_index()\); Clean
+  revalidates identity/location/eligibility per file and skips changed,
+  missing, read-only or linked items with a reason. No chmod retry.
+- Thumbnail category is kind=named: only direct-child thumbcache/iconcache
+  databases count or delete.
+- Recycle Bin empties through its own confirmation with verified counts
+  (empty/emptied/partial/failed), excluded from Select all.
+- Logon task registers at standard privilege and toggle results are verified
+  against both registrations before the setting persists.
+- Memory pass reports a signed RAM delta only for two valid samples
+  (\memory_stats()\ returns None on failure).
+- Portable updates preserve the running exe filename, match installed mode
+  to the running path, and back up to .prev before verifying the swap.
+- Last completed cleanup persists in config (last_cleanup) and survives
+  restarts; scans never overwrite it.
+- Regression suite: src/assets/app/tests/test_reliability.py
+  (temp fixtures, Windows seams faked). Run: python -m unittest discover -s tests
+- Logo source of truth is logo.png (chrome K, transparent). make_assets.py
+  derives logo_32/66/96/260, splash_bg.png and kyro.ico (black-backed)
+  from it; do not hand-edit the derived sizes.
+

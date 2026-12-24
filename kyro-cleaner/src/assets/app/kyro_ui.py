@@ -37,7 +37,7 @@ TRAY_OK = bool(kyro_tray and kyro_tray.available())
 
 W, H = 1140, 910
 MIN_W, MIN_H = 960, 680
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 LOG_LINES = 400          # widget keeps the last N lines, not the whole day
 LOG_TIMELINE_ROWS = 120  # timeline shows the newest N entries, rest in Raw
