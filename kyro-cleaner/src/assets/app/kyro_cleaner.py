@@ -620,6 +620,12 @@ def _scan_stopped(cancel, deadline):
             or (deadline is not None and time.monotonic() > deadline))
 
 
+def cleanable_status(status):
+    """A partial index is an exact reviewed subset, so it may still clean.
+    Only a failed scan (nothing readable) has nothing reviewed to act on."""
+    return status in ("complete", "partial")
+
+
 class Category:
     def __init__(self, key, label, desc, roots, kind="files", default=True,
                  admin=False, patterns=None):
@@ -685,7 +691,7 @@ class Category:
                         errors += 1
                         continue
                     cands.append(_candidate(self.key, root, f, st))
-            status = "partial" if errors else "complete"
+            status = "complete"
             if len(cands) > max_items:
                 cands = cands[:max_items]
                 status = "partial"
@@ -693,15 +699,22 @@ class Category:
 
         exclusions = temp_exclusions()
         stopped = False
-
-        def _onerr(_e):
-            nonlocal errors
-            errors += 1
+        walked_roots = 0
 
         for root in roots:
             if stopped:
                 break
+            state = {"seen": False, "root_failed": False}
+
+            def _onerr(_e, _state=state, _root=root):
+                nonlocal errors
+                errors += 1
+                fn = getattr(_e, "filename", None)
+                if fn and os.path.realpath(str(fn)) == _root:
+                    _state["root_failed"] = True
+
             for dirpath, dirs, files in os.walk(root, onerror=_onerr):
+                state["seen"] = True
                 if _scan_stopped(cancel, deadline):
                     stopped = True
                     break
@@ -727,6 +740,8 @@ class Category:
                     fp = os.path.join(dirpath, fn)
                     try:
                         st = os.lstat(fp)
+                    except FileNotFoundError:
+                        continue  # rotated away mid-scan; not an error
                     except OSError:
                         errors += 1
                         continue
@@ -736,7 +751,17 @@ class Category:
                         continue
                     cands.append(_candidate(self.key, root,
                                             os.path.realpath(fp), st))
-        status = "partial" if (stopped or errors) else "complete"
+            if state["seen"]:
+                walked_roots += 1
+        # Skipped nested locations are counted in errors but do not poison
+        # the scan: partial means cut short in time, failed means no root
+        # could be walked at all. Both partial indexes stay cleanable.
+        if stopped:
+            status = "partial"
+        elif walked_roots == 0:
+            status = "failed"
+        else:
+            status = "complete"
         return IndexResult(cands, status, errors, bad)
 
     def clean_candidates(self, cands, skipped_out=None):
@@ -788,7 +813,9 @@ class Category:
             if _is_readonly(st):
                 skip(cand, "protected")
                 continue
-            if (st.st_size != cand.size or st.st_mtime_ns != cand.mtime_ns
+            # identity is the file itself (index + size); a touched mtime
+            # alone does not make it a different file
+            if (st.st_size != cand.size
                     or (cand.ino and st.st_ino != cand.ino)
                     or (cand.dev and st.st_dev != cand.dev)):
                 skip(cand, "changed")

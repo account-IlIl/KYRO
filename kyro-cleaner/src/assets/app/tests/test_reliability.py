@@ -422,5 +422,80 @@ class TestUpdaterPaths(TempCase):
         self.assertTrue(marker.exists())
 
 
+class TestScanStates(TempCase):
+    def test_cleanable_statuses(self):
+        self.assertTrue(cleaner.cleanable_status("complete"))
+        self.assertTrue(cleaner.cleanable_status("partial"))
+        self.assertFalse(cleaner.cleanable_status("failed"))
+
+    def test_missing_root_does_not_poison_valid_root(self):
+        write_file(self.root / "a.bin")
+        cat = cleaner.Category("temp", "Temp", "t",
+                               [str(self.root), str(self.root / "missing")])
+        res = cat.scan_index()
+        self.assertEqual(res.status, "complete")
+        self.assertEqual(len(res.candidates), 1)
+        self.assertGreaterEqual(res.errors, 1)
+
+    def test_vanished_file_during_walk_is_not_an_error(self):
+        write_file(self.root / "gone.bin")
+        write_file(self.root / "keep.bin")
+        real_lstat = os.lstat
+
+        def fake_lstat(path, **kw):
+            if os.path.basename(str(path)) == "gone.bin":
+                raise FileNotFoundError(str(path))
+            return real_lstat(path, **kw)
+
+        cat = cleaner.Category("temp", "Temp", "t", [str(self.root)])
+        with mock.patch.object(os, "lstat", fake_lstat):
+            res = cat.scan_index()
+        self.assertEqual(res.status, "complete")
+        self.assertEqual(res.errors, 0)
+        self.assertEqual([os.path.basename(c.path) for c in res.candidates],
+                         ["keep.bin"])
+
+    def test_nested_unreadable_dir_still_complete(self):
+        write_file(self.root / "keep.bin")
+
+        def fake_walk(root, onerror=None):
+            if onerror is not None:
+                err = PermissionError("denied")
+                err.filename = os.path.join(root, "sub")
+                onerror(err)
+            yield (root, [], ["keep.bin"])
+
+        cat = cleaner.Category("temp", "Temp", "t", [str(self.root)])
+        with mock.patch.object(os, "walk", fake_walk):
+            res = cat.scan_index()
+        self.assertEqual(res.status, "complete")
+        self.assertEqual(res.errors, 1)
+        self.assertEqual(len(res.candidates), 1)
+
+    def test_root_listing_failure_is_failed(self):
+        def fake_walk(root, onerror=None):
+            if onerror is not None:
+                err = PermissionError("denied")
+                err.filename = root
+                onerror(err)
+            return iter([])
+
+        cat = cleaner.Category("temp", "Temp", "t", [str(self.root)])
+        with mock.patch.object(os, "walk", fake_walk):
+            res = cat.scan_index()
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.candidates, [])
+
+    def test_mtime_only_change_still_removes(self):
+        f1 = write_file(self.root / "a.bin", b"a" * 4)
+        cat = cleaner.Category("temp", "Temp", "t", [str(self.root)])
+        res = cat.scan_index()
+        st = f1.stat()
+        os.utime(f1, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
+        out = cat.clean_candidates(res.candidates)
+        self.assertEqual(out["removed"], 1)
+        self.assertFalse(f1.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

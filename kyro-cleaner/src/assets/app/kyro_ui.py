@@ -37,7 +37,7 @@ TRAY_OK = bool(kyro_tray and kyro_tray.available())
 
 W, H = 1140, 910
 MIN_W, MIN_H = 960, 680
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 
 LOG_LINES = 400          # widget keeps the last N lines, not the whole day
 LOG_TIMELINE_ROWS = 120  # timeline shows the newest N entries, rest in Raw
@@ -1012,7 +1012,7 @@ class App:
 
     def _set_clean_lock(self, locked):
         bad = {k for k, v in getattr(self, "_pending", {}).items()
-               if v.status != "complete"}
+               if not cleaner.cleanable_status(v.status)}
         for key, cb in getattr(self, "clean_cbs", {}).items():
             cat = next((c for c in self.clean_cats if c.key == key), None)
             off = (locked or key in bad
@@ -1059,12 +1059,13 @@ class App:
 
         def work():
             res, files = {}, 0
-            deadline = time.monotonic() + 180
             for cat in self.clean_cats:
                 if cancel.is_set():
                     break
                 try:
-                    idx = cat.scan_index(cancel=cancel, deadline=deadline)
+                    self._post(lambda lbl=cat.label: self.clean_status.configure(
+                        text="scanning: %s..." % lbl, text_color=SOFT))
+                    idx = cat.scan_index(cancel=cancel, deadline=time.monotonic() + 90)
                 except Exception:
                     idx = cleaner.IndexResult([], "failed", 1, [])
                 res[cat.key] = idx
@@ -1102,39 +1103,50 @@ class App:
             self._set_status("Ready", self._idle_sub())
             return
         self._pending = res
-        last, total, complete_files, incomplete = {}, 0, 0, []
+        last, total, reviewed_files = {}, 0, 0
+        failed_labels, partial_labels, error_total = [], [], 0
         for cat in self.clean_cats:
             idx = res.get(cat.key) or self._failed_index()
-            if idx.status == "complete":
-                nbytes = sum(c.size for c in idx.candidates)
-                last[cat.key] = (len(idx.candidates), nbytes)
-                total += nbytes
-                complete_files += len(idx.candidates)
-                self.clean_size_lbls[cat.key].configure(text=cleaner.human(nbytes))
-            else:
+            error_total += idx.errors or 0
+            if idx.status == "failed":
                 last[cat.key] = (0, 0)
-                incomplete.append(cat.label)
-                if idx.status == "failed":
-                    label = "-"
-                else:
-                    label = (cleaner.human(sum(c.size for c in idx.candidates))
-                             + " (partial)")
-                self.clean_size_lbls[cat.key].configure(text=label)
+                failed_labels.append(cat.label)
+                self.clean_size_lbls[cat.key].configure(text="-")
                 if cat.key in self.clean_vars:
                     self.clean_vars[cat.key].set(False)
+                continue
+            nbytes = sum(c.size for c in idx.candidates)
+            last[cat.key] = (len(idx.candidates), nbytes)
+            total += nbytes
+            reviewed_files += len(idx.candidates)
+            if idx.status == "partial":
+                partial_labels.append(cat.label)
+                label = cleaner.human(nbytes) + " (partial)"
+            else:
+                label = cleaner.human(nbytes)
+            self.clean_size_lbls[cat.key].configure(text=label)
         self._clean_last = last
         self._last_total = total
-        self._scanned = bool(complete_files or total or not incomplete)
+        self._scanned = bool(reviewed_files or total
+                             or (not failed_labels and not partial_labels))
         self.stat_bytes.configure(text=cleaner.human(total) if total else "-")
-        self.stat_files.configure(text="{:,}".format(complete_files)
-                                  if complete_files else "-")
+        self.stat_files.configure(text="{:,}".format(reviewed_files)
+                                  if reviewed_files else "-")
         self._draw_breakdown()
-        if incomplete:
+        if failed_labels:
             self.clean_status.configure(
-                text="scan incomplete - %s not fully readable; rescan before "
-                     "cleaning those" % ", ".join(incomplete),
+                text="scan complete - %s could not be read (may need admin)"
+                     % ", ".join(failed_labels), text_color=WARN)
+        elif partial_labels:
+            self.clean_status.configure(
+                text="scan incomplete for %s - reviewed files below can "
+                     "still be cleaned" % ", ".join(partial_labels),
                 text_color=WARN)
-        elif total or complete_files:
+        elif error_total:
+            self.clean_status.configure(
+                text="scan complete - %s detected (%d locations skipped)"
+                     % (cleaner.human(total), error_total), text_color=GOOD)
+        elif total or reviewed_files:
             self.clean_status.configure(
                 text="scan complete - %s in reviewed files - tick what to remove"
                      % cleaner.human(total), text_color=GOOD)
@@ -1226,7 +1238,7 @@ class App:
         sel, stale = [], []
         for c in sel_all:
             idx = self._pending.get(c.key)
-            if idx is not None and idx.status == "complete":
+            if idx is not None and cleaner.cleanable_status(idx.status):
                 sel.append(c)
             else:
                 stale.append(c.label)
@@ -1261,6 +1273,11 @@ class App:
             n_files = sum(len(cands) for _c, cands in frozen)
             est = sum(cand.size for _c, cands in frozen for cand in cands)
             names = "\n".join("  - " + c.label for c, _cands in frozen)
+            partial_names = [c.label for c, _cd in frozen
+                                 if self._pending[c.key].status == "partial"]
+            if partial_names:
+                names += ("\n\nScan was incomplete for: %s - only the "
+                            "reviewed files will be removed.") % ", ".join(partial_names)
             if not messagebox.askyesno(
                     "KYRO",
                     "Remove the reviewed files now?\n\n%s\n\n%d files, %s "
@@ -1348,7 +1365,11 @@ class App:
                 line += " (%d items, %s)" % (recycle_removed,
                                               cleaner.human(recycle_freed))
         if errors:
-            detail = ", ".join("%d %s" % (n, r)
+            friendly = {"locked": "in use", "changed": "changed since scan",
+                        "missing": "already gone", "protected": "read-only",
+                        "link": "link", "outside": "outside approved folders",
+                        "excluded": "active app folder", "ineligible": "not eligible"}
+            detail = ", ".join("%d %s" % (n, friendly.get(r, r))
                                for r, n in sorted(reasons.items()))
             line += " \u00b7 %d skipped (%s)" % (errors, detail)
         partial = bool(errors) or recycle_state in ("failed", "partial")
