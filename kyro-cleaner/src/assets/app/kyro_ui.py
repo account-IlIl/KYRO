@@ -37,7 +37,7 @@ TRAY_OK = bool(kyro_tray and kyro_tray.available())
 
 W, H = 1140, 910
 MIN_W, MIN_H = 960, 680
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 
 LOG_LINES = 400          # widget keeps the last N lines, not the whole day
 LOG_TIMELINE_ROWS = 120  # timeline shows the newest N entries, rest in Raw
@@ -874,7 +874,7 @@ class App:
         self.btn_all = self._button(head, "Select all",
                                     lambda: self._clean_select(True),
                                     width=92, height=32)
-        self.btn_all.pack(side="right", padx=(0, 6))
+        self.btn_all.pack(side="right", padx=(0, 12))
 
         lst = ctk.CTkFrame(card, fg_color="transparent")
         lst.pack(fill="both", expand=True, padx=16, pady=(8, 12))
@@ -917,7 +917,7 @@ class App:
         self.clean_btn.pack(side="right")
         self.scan_btn = self._button(bar, "Scan", self._clean_scan, width=112,
                                      height=38)
-        self.scan_btn.pack(side="right", padx=(6, 0))
+        self.scan_btn.pack(side="right", padx=(12, 0))
 
         self.admin_link = None
         if not self.admin:
